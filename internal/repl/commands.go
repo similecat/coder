@@ -69,6 +69,9 @@ func (s *sessionState) handleSlashCommand(ctx context.Context, line string) (exi
 	case "/mode":
 		return false, s.cmdMode(args)
 
+	case "/maxsteps", "/max-steps":
+		return false, s.cmdMaxSteps(args)
+
 	case "/compat":
 		return false, s.cmdCompat(ctx, args)
 
@@ -99,6 +102,7 @@ func (s *sessionState) cmdHelp() {
   /instructions                                    List loaded global & path-scoped instruction files
   /tools                                           List registered built-in and custom tools
   /mode [smart_auto|full_auto|strict_ask] [--save] View or change live permission policy
+  /maxsteps [<n>] [--save]                       View or set max tool-call steps per turn (default: 40)
   /compat [on|off] [--save]                        Toggle Copilot instructions/skills compatibility & reload
   /compact [keep_turns]                            Compact conversation history and report reclaimed chars
   /clear                                           Reset conversation history (keeps provider warm)
@@ -859,6 +863,32 @@ func (s *sessionState) cmdTools() {
 		desc := truncateSingleLine(strings.Join(strings.Fields(d.Description), " "), 72)
 		s.printfOut("  - %-16s [%s, %s] %s\n", d.Name, origin, d.Category, desc)
 	}
+}
+
+func (s *sessionState) cmdMaxSteps(args []string) error {
+	cleaned, save, err := extractSaveFlag(args)
+	if err != nil || len(cleaned) > 1 || (save && len(cleaned) == 0) {
+		return fmt.Errorf("usage: /maxsteps [<positive integer>] [--save]")
+	}
+	if len(cleaned) == 0 {
+		s.printfOut("Max tool-call steps per turn: %d\n", s.rt.Agent.MaxSteps())
+		return nil
+	}
+
+	n, convErr := strconv.Atoi(strings.TrimSpace(cleaned[0]))
+	if convErr != nil || n <= 0 {
+		return fmt.Errorf("invalid max steps value %q (expected positive integer)", cleaned[0])
+	}
+
+	s.rt.Agent.SetMaxSteps(n)
+	if s.rt.Config != nil {
+		s.rt.Config.MaxSteps = n
+	}
+	s.printfOut("Max tool-call steps per turn set to %d (applies to subsequent turns)\n", n)
+	if save {
+		return s.saveSessionConfig()
+	}
+	return nil
 }
 
 func (s *sessionState) cmdMode(args []string) error {

@@ -233,6 +233,68 @@ func TestSlashMutatorSaveFlagsAndWorkspaceShadowWarning(t *testing.T) {
 	}
 }
 
+func TestMaxStepsSlashCommandLiveUpdateAndSave(t *testing.T) {
+	t.Setenv("CODER_MODEL", "")
+	t.Setenv("CODER_PROVIDER", "")
+	ws, home := t.TempDir(), t.TempDir()
+	mock := &mockREPLProvider{name: "copilot", models: []types.ModelInfo{{ID: "gpt-6.2-sol"}}}
+	build := func() *bootstrap.Runtime {
+		rt, err := bootstrap.Build(bootstrap.Options{WorkspaceDir: ws, UserHome: home, CustomProvider: mock})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = rt.Close() })
+		return rt
+	}
+	var out, stderr bytes.Buffer
+	rt := build()
+	if rt.Agent.MaxSteps() != 40 {
+		t.Fatalf("default MaxSteps = %d, want 40", rt.Agent.MaxSteps())
+	}
+	s := &sessionState{rt: rt, stdout: &out, stderr: &stderr}
+	run := func(cmd string) error {
+		t.Helper()
+		_, err := s.handleSlashCommand(context.Background(), cmd)
+		return err
+	}
+
+	// Bare /maxsteps reports the live value.
+	if err := run("/maxsteps"); err != nil || !strings.Contains(out.String(), "Max tool-call steps per turn: 40") {
+		t.Fatalf("show: %v, %s", err, &out)
+	}
+
+	// Invalid values are rejected without mutating live state.
+	for _, bad := range []string{"/maxsteps 0", "/maxsteps -5", "/maxsteps abc", "/maxsteps 10 20", "/maxsteps 5 --typo"} {
+		if err := run(bad); err == nil {
+			t.Fatalf("expected %q to fail", bad)
+		}
+	}
+	if rt.Agent.MaxSteps() != 40 {
+		t.Fatalf("live MaxSteps changed after invalid commands: %d", rt.Agent.MaxSteps())
+	}
+
+	// Live update applies immediately to the agent and runtime config.
+	out.Reset()
+	if err := run("/maxsteps 120"); err != nil {
+		t.Fatal(err)
+	}
+	if rt.Agent.MaxSteps() != 120 || rt.Config.MaxSteps != 120 {
+		t.Fatalf("live update mismatch: agent=%d config=%d", rt.Agent.MaxSteps(), rt.Config.MaxSteps)
+	}
+
+	// Persist for future sessions.
+	out.Reset()
+	if err := run("/maxsteps 80 --save"); err != nil {
+		t.Fatal(err)
+	}
+	if rt.Agent.MaxSteps() != 80 {
+		t.Fatalf("agent MaxSteps after save = %d, want 80", rt.Agent.MaxSteps())
+	}
+	if restarted := build(); restarted.Agent.MaxSteps() != 80 {
+		t.Fatalf("restarted session MaxSteps = %d, want 80", restarted.Agent.MaxSteps())
+	}
+}
+
 type fakeManagedAutoSession struct {
 	active string
 }

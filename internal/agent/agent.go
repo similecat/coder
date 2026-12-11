@@ -119,6 +119,13 @@ func (a *Agent) Model() string {
 	return a.model
 }
 
+// MaxSteps returns the current tool-call step cap per turn.
+func (a *Agent) MaxSteps() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.maxSteps
+}
+
 // ConfiguredModel returns the explicitly configured or user-selected model ID,
 // unaffected by dynamic per-turn backend routing (such as Copilot Auto resolution).
 func (a *Agent) ConfiguredModel() string {
@@ -194,6 +201,17 @@ func (a *Agent) SetTools(ctx context.Context, tools []types.Tool) error {
 		return ms.SetTools(ctx, tools)
 	}
 	return nil
+}
+
+// SetMaxSteps updates the tool-call step cap applied to subsequent turns.
+// Non-positive values are ignored so the safety guard can never be disabled accidentally.
+func (a *Agent) SetMaxSteps(steps int) {
+	if steps <= 0 {
+		return
+	}
+	a.mu.Lock()
+	a.maxSteps = steps
+	a.mu.Unlock()
 }
 
 // Clear resets conversation history and recycles any stateful session while keeping the underlying client warm.

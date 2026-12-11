@@ -25,13 +25,24 @@ func buildShellCommand(ctx context.Context, command string) *exec.Cmd {
 	return cmd
 }
 
+const createNoWindow = 0x08000000
+
 func configureChildProcess(cmd *exec.Cmd) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= createNoWindow
+	cmd.SysProcAttr.HideWindow = true
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
 		}
 		// Terminate the full Windows process tree so child compilers/test binaries close pipes immediately.
 		killCmd := exec.Command("taskkill.exe", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid))
+		killCmd.SysProcAttr = &syscall.SysProcAttr{
+			CreationFlags: createNoWindow,
+			HideWindow:    true,
+		}
 		_ = killCmd.Run()
 		return cmd.Process.Kill()
 	}

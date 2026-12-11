@@ -48,6 +48,7 @@ type sessionState struct {
 	stdout      io.Writer
 	stderr      io.Writer
 	reader      *bufio.Reader
+	console     *consoleState
 	noColor     bool
 	version     string
 	queuedSkill string
@@ -81,6 +82,9 @@ func Run(ctx context.Context, rt *bootstrap.Runtime, opts Options) error {
 		ver = DefaultVersion
 	}
 
+	console := prepareConsole(in, out, errOut, noColor)
+	defer console.Restore()
+
 	reader := bufio.NewReader(in)
 	state := &sessionState{
 		rt:      rt,
@@ -88,6 +92,7 @@ func Run(ctx context.Context, rt *bootstrap.Runtime, opts Options) error {
 		stdout:  out,
 		stderr:  errOut,
 		reader:  reader,
+		console: console,
 		noColor: noColor,
 		version: ver,
 	}
@@ -296,6 +301,7 @@ func (s *sessionState) customizationCounts() (globalInst, activeScoped, totalSco
 // readPrompt reads a single- or multi-line user prompt supporting trailing '\' continuation
 // and clean exit on EOF (Ctrl+D) or Windows Ctrl+Z (0x1A).
 func (s *sessionState) readPrompt() (string, bool, error) {
+	s.console.EnsureInputMode()
 	var lines []string
 	for {
 		promptLabel := "coder> "
@@ -339,6 +345,7 @@ func (s *sessionState) readPrompt() (string, bool, error) {
 }
 
 func (s *sessionState) terminalApprovalPrompt(ctx context.Context, req types.ApprovalRequest) (bool, error) {
+	s.console.EnsureInputMode()
 	detail := strings.TrimSpace(req.Summary)
 	if detail == "" {
 		switch {
@@ -450,6 +457,7 @@ func (s *sessionState) detectReachableLocalProvider() (name string, url string) 
 }
 
 func (s *sessionState) recoverFromCopilotAuthError(ctx context.Context) bool {
+	s.console.EnsureInputMode()
 	localName, localURL := s.detectReachableLocalProvider()
 
 	s.printfErr("GitHub Copilot CLI is not signed in yet.\n")

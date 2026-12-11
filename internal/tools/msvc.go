@@ -100,7 +100,9 @@ func discoverVCVars64Path() string {
 		}
 		for _, q := range queries {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			out, err := exec.CommandContext(ctx, vswhere, q...).Output()
+			cmd := exec.CommandContext(ctx, vswhere, q...)
+			configureChildProcess(cmd)
+			out, err := cmd.Output()
 			cancel()
 			if err != nil || len(out) == 0 {
 				continue

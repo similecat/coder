@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"coder/internal/provider/sseutil"
 	"coder/internal/types"
 )
 
@@ -23,6 +24,7 @@ type SessionSnapshot struct {
 	Streaming         bool
 	Compatibility     Compatibility
 	ProviderProfile   *types.ProviderProfile
+	LocalBaseURL      string
 }
 
 // SaveUserCopilotModel patches only the Copilot model in the on-disk user config.
@@ -67,6 +69,53 @@ func SaveUserProviderModel(userHome, provider, model string) (string, error) {
 	}
 	// RawMessage preserves the values of keys that the typed config does not know about.
 	profile[modelKey], _ = json.Marshal(model)
+	providers[provKey], _ = json.Marshal(profile)
+	root[providersKey], _ = json.Marshal(providers)
+	if err := writeUserConfig(path, root); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// SaveUserProviderBaseURL patches only providers.<provider>.base_url in the on-disk user config,
+// preserving all unrelated settings, provider profiles, credentials, and unknown JSON keys.
+func SaveUserProviderBaseURL(userHome, provider, baseURL string) (string, error) {
+	provider = strings.TrimSpace(provider)
+	if provider == "" {
+		return "", errors.New("provider name cannot be empty")
+	}
+	validated, err := sseutil.ValidateEndpointURL(baseURL)
+	if err != nil {
+		return "", err
+	}
+	path, root, err := readUserConfigRoot(userHome)
+	if err != nil {
+		return "", err
+	}
+	providersKey, err := userConfigKey(root, "providers")
+	if err != nil {
+		return "", err
+	}
+	providers, err := userConfigObject(root[providersKey])
+	if err != nil {
+		return "", fmt.Errorf("parse %s providers: %w", path, err)
+	}
+	provKey, err := userConfigKey(providers, provider)
+	if err != nil {
+		return "", err
+	}
+	profile, err := userConfigObject(providers[provKey])
+	if err != nil {
+		return "", fmt.Errorf("parse %s %s profile: %w", path, provider, err)
+	}
+	if err := setUserConfigValue(profile, "base_url", validated); err != nil {
+		return "", err
+	}
+	if strings.EqualFold(provider, "local") {
+		if err := deleteUserConfigKey(root, "local_endpoint"); err != nil {
+			return "", err
+		}
+	}
 	providers[provKey], _ = json.Marshal(profile)
 	root[providersKey], _ = json.Marshal(providers)
 	if err := writeUserConfig(path, root); err != nil {
@@ -186,6 +235,27 @@ func SaveUserSessionConfig(userHome string, snap SessionSnapshot) (string, error
 	}
 
 	providers[provKey], _ = json.Marshal(profile)
+	if localEP := strings.TrimSpace(snap.LocalBaseURL); localEP != "" && !strings.EqualFold(prov, "local") {
+		localKey, err := userConfigKey(providers, "local")
+		if err != nil {
+			return "", err
+		}
+		localProf, err := userConfigObject(providers[localKey])
+		if err != nil {
+			return "", fmt.Errorf("parse %s local profile: %w", path, err)
+		}
+		if err := setUserConfigValue(localProf, "base_url", localEP); err != nil {
+			return "", err
+		}
+		providers[localKey], _ = json.Marshal(localProf)
+		if err := deleteUserConfigKey(root, "local_endpoint"); err != nil {
+			return "", err
+		}
+	} else if strings.EqualFold(prov, "local") {
+		if err := deleteUserConfigKey(root, "local_endpoint"); err != nil {
+			return "", err
+		}
+	}
 	root[providersKey], _ = json.Marshal(providers)
 
 	if err := writeUserConfig(path, root); err != nil {

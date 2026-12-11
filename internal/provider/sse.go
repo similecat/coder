@@ -46,3 +46,13 @@ func IsLocalProvider(profile types.ProviderProfile) bool {
 func ResolveAPIKey(profile types.ProviderProfile) (string, error) {
 	return sseutil.ResolveAPIKey(profile)
 }
+
+// NormalizeOpenAIBaseURL normalizes an OpenAI-compatible base URL (appending /v1 for bare origins).
+func NormalizeOpenAIBaseURL(raw string) string {
+	return sseutil.NormalizeOpenAIBaseURL(raw)
+}
+
+// ValidateEndpointURL validates that raw is an http:// or https:// URL with a host.
+func ValidateEndpointURL(raw string) (string, error) {
+	return sseutil.ValidateEndpointURL(raw)
+}

@@ -16,6 +16,7 @@ import (
 	"coder/internal/agent"
 	"coder/internal/bootstrap"
 	"coder/internal/provider/copilot"
+	"coder/internal/provider/sseutil"
 	"coder/internal/types"
 )
 
@@ -400,18 +401,41 @@ func (s *sessionState) detectReachableLocalProvider() (name string, url string) 
 		probeURL string
 		dispURL  string
 	}
-	candidates := []candidate{
-		{name: "lmstudio", probeURL: "http://127.0.0.1:1234/v1/models", dispURL: "http://127.0.0.1:1234/v1"},
-		{name: "ollama", probeURL: "http://127.0.0.1:11434/api/tags", dispURL: "http://127.0.0.1:11434/v1"},
-		{name: "local", probeURL: "http://127.0.0.1:8080/v1/models", dispURL: "http://127.0.0.1:8080/v1"},
+	defaults := []struct {
+		name         string
+		defaultBase  string
+		fallbackPath string
+	}{
+		{name: "local", defaultBase: "http://127.0.0.1:8080/"},
+		{name: "lmstudio", defaultBase: "http://127.0.0.1:1234/v1"},
+		{name: "ollama", defaultBase: "http://127.0.0.1:11434/v1", fallbackPath: "http://127.0.0.1:11434/api/tags"},
 	}
-	client := &http.Client{Timeout: 250 * time.Millisecond}
-	for _, c := range candidates {
+
+	var candidates []candidate
+	for _, d := range defaults {
+		dispURL := d.defaultBase
 		if s.rt.Config != nil {
-			if _, ok := s.rt.Config.Providers[c.name]; !ok {
+			_, prof, ok := s.rt.Config.LookupProvider(d.name)
+			if !ok {
 				continue
 			}
+			if strings.TrimSpace(prof.BaseURL) != "" {
+				dispURL = strings.TrimSpace(prof.BaseURL)
+			}
 		}
+		probeURL := sseutil.NormalizeOpenAIBaseURL(dispURL) + "/models"
+		if d.name == "ollama" && dispURL == d.defaultBase && d.fallbackPath != "" {
+			probeURL = d.fallbackPath
+		}
+		candidates = append(candidates, candidate{
+			name:     d.name,
+			probeURL: probeURL,
+			dispURL:  dispURL,
+		})
+	}
+
+	client := &http.Client{Timeout: 250 * time.Millisecond}
+	for _, c := range candidates {
 		resp, err := client.Get(c.probeURL)
 		if err != nil {
 			continue

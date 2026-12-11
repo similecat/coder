@@ -86,6 +86,7 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 		providerName    string
 		modelName       string
 		baseURL         string
+		localEndpoint   string
 		apiKey          string
 		copilotCompat   *bool
 		problemsDir     string
@@ -109,6 +110,7 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&modelName, "model", "", "Model ID override")
 	fs.StringVar(&modelName, "m", "", "Model ID override (shorthand)")
 	fs.StringVar(&baseURL, "base-url", "", "Provider base URL override")
+	fs.StringVar(&localEndpoint, "local-endpoint", "", "Local LLM endpoint URL override (default: http://127.0.0.1:8080/)")
 	fs.StringVar(&apiKey, "api-key", "", "Provider API key override")
 	fs.Var(optionalBoolFlag{ptr: &copilotCompat}, "copilot-compat", "Enable or disable GitHub Copilot instructions/skills compatibility (true/false)")
 	fs.Var(inverseBoolFlag{ptr: &copilotCompat}, "no-copilot-compat", "Disable GitHub Copilot instructions/skills compatibility")
@@ -180,6 +182,7 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 		Provider:        providerName,
 		Model:           modelName,
 		BaseURL:         baseURL,
+		LocalEndpoint:   localEndpoint,
 		APIKey:          apiKey,
 		CopilotCompat:   copilotCompat,
 		TimeoutSec:      timeoutSec,
@@ -386,6 +389,7 @@ Flags:
   -p, --provider <name>         Provider profile (copilot, ollama, local, openai, openrouter, anthropic)
   -m, --model <id>              Model ID override
   --base-url <url>              Provider endpoint base URL override
+  --local-endpoint <url>        Local LLM endpoint URL override (default: http://127.0.0.1:8080/)
   --api-key <key>               Provider API key override
   --copilot-compat=<bool>       Enable or disable GitHub Copilot instructions/skills compatibility
   --no-copilot-compat           Disable GitHub Copilot instructions/skills compatibility

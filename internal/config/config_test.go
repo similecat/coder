@@ -77,7 +77,7 @@ func TestDefaultConfigAndProviders(t *testing.T) {
 	}{
 		"copilot":    {types.ProviderTypeCopilotSDK, "", "", "", true},
 		"ollama":     {types.ProviderTypeOpenAICompat, "http://127.0.0.1:11434/v1", "", "qwen2.5-coder:14b", false},
-		"local":      {types.ProviderTypeOpenAICompat, "http://127.0.0.1:8080/v1", "", "local-model", false},
+		"local":      {types.ProviderTypeOpenAICompat, DefaultLocalEndpoint, "", "", false},
 		"openai":     {types.ProviderTypeOpenAICompat, "https://api.openai.com/v1", "OPENAI_API_KEY", "gpt-4.1", false},
 		"openrouter": {types.ProviderTypeOpenAICompat, "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "anthropic/claude-sonnet-4", false},
 		"anthropic":  {types.ProviderTypeAnthropic, "https://api.anthropic.com", "ANTHROPIC_API_KEY", "claude-sonnet-4-20250514", false},
@@ -369,6 +369,49 @@ func TestEmptyUserHomeResolvesViaOSUserHomeDir(t *testing.T) {
 	}
 	if loaded.DefaultProvider != "ollama" {
 		t.Fatalf("DefaultProvider = %q, want %q", loaded.DefaultProvider, "ollama")
+	}
+}
+
+func TestLocalEndpointConfigAliasOverrideAndModelShorthand(t *testing.T) {
+	clearCoderEnv(t)
+	home := t.TempDir()
+	ws := t.TempDir()
+
+	// Top-level local_endpoint alias in user config sets providers.local.base_url.
+	userDir := filepath.Join(home, ".coder")
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userDir, "config.json"), []byte(`{"local_endpoint":"http://127.0.0.1:8081/"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(ws, home, Overrides{})
+	if err != nil {
+		t.Fatalf("Load alias failed: %v", err)
+	}
+	if prof, err := cfg.ResolveProvider("local"); err != nil || prof.BaseURL != "http://127.0.0.1:8081/" {
+		t.Fatalf("local profile from local_endpoint alias = %+v, err=%v", prof, err)
+	}
+
+	// CLI --local-endpoint overrides config without changing active provider; -m local/<id> selects local provider.
+	cfg2, err := Load(ws, home, Overrides{
+		LocalEndpoint: "http://127.0.0.1:9099/",
+		Model:         "local/qwen2.5-coder-14b",
+	})
+	if err != nil {
+		t.Fatalf("Load overrides failed: %v", err)
+	}
+	if cfg2.DefaultProvider != "local" || cfg2.DefaultModel != "qwen2.5-coder-14b" {
+		t.Fatalf("local/<model> shorthand failed: provider=%q model=%q", cfg2.DefaultProvider, cfg2.DefaultModel)
+	}
+	if prof, err := cfg2.ResolveProvider("local"); err != nil || prof.BaseURL != "http://127.0.0.1:9099/" {
+		t.Fatalf("local profile after LocalEndpoint override = %+v, err=%v", prof, err)
+	}
+
+	// Invalid --local-endpoint returns an error.
+	if _, err := Load(ws, home, Overrides{LocalEndpoint: "not-a-url"}); err == nil {
+		t.Fatalf("expected error for invalid LocalEndpoint")
 	}
 }
 

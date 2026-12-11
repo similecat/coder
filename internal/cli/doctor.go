@@ -16,6 +16,7 @@ import (
 	"coder/internal/config"
 	"coder/internal/customizations"
 	"coder/internal/provider/copilot"
+	"coder/internal/provider/sseutil"
 	"coder/internal/tools"
 	"coder/internal/types"
 )
@@ -37,6 +38,7 @@ type DoctorReport struct {
 	WorkspaceConfigExists bool                   `json:"workspace_config_exists"`
 	ActiveProvider        string                 `json:"active_provider"`
 	EffectiveModel        string                 `json:"effective_model"`
+	LocalEndpoint         string                 `json:"local_endpoint,omitempty"`
 	ApprovalPolicy        string                 `json:"approval_policy"`
 	Compatibility         config.Compatibility   `json:"compatibility"`
 	GlobalInstructions    int                    `json:"global_instructions"`
@@ -82,6 +84,9 @@ func runDoctorCommand(
 		EffectiveModel:        cfg.EffectiveModel(cfg.DefaultProvider),
 		ApprovalPolicy:        string(cfg.ApprovalPolicy),
 		Compatibility:         cfg.Compatibility,
+	}
+	if localProf, err := cfg.ResolveProvider("local"); err == nil && strings.TrimSpace(localProf.BaseURL) != "" {
+		report.LocalEndpoint = strings.TrimSpace(localProf.BaseURL)
 	}
 
 	if report.EffectiveModel == "" {
@@ -166,6 +171,9 @@ func printDoctorReport(w io.Writer, r DoctorReport, bundle *customizations.Bundl
 	_, _ = fmt.Fprintf(w, "  User config:       %s (%s)\n", r.UserConfigPath, existsLabel(r.UserConfigExists))
 	_, _ = fmt.Fprintf(w, "  Workspace config:  %s (%s)\n", r.WorkspaceConfigPath, existsLabel(r.WorkspaceConfigExists))
 	_, _ = fmt.Fprintf(w, "  Active provider:   %s (model: %s, mode: %s)\n", r.ActiveProvider, r.EffectiveModel, r.ApprovalPolicy)
+	if r.LocalEndpoint != "" {
+		_, _ = fmt.Fprintf(w, "  Local endpoint:    %s\n", r.LocalEndpoint)
+	}
 	_, _ = fmt.Fprintf(
 		w,
 		"  Compatibility:     copilot_instructions=%t, copilot_skills=%t, agents_md=%t\n",
@@ -286,12 +294,33 @@ func probeLocalModelServer(cfg *config.Config) DoctorCheck {
 	if LocalProbeURL == defaultOllamaProbe {
 		if cfg != nil {
 			if prof, err := cfg.ResolveProvider(cfg.DefaultProvider); err == nil && isLocalHTTPURL(prof.BaseURL) {
-				candidates = []string{strings.TrimRight(prof.BaseURL, "/") + "/models"}
+				candidates = []string{sseutil.NormalizeOpenAIBaseURL(prof.BaseURL) + "/models"}
 			} else {
-				candidates = []string{
-					"http://127.0.0.1:11434/api/tags",
-					"http://127.0.0.1:1234/v1/models",
-					"http://127.0.0.1:8080/v1/models",
+				candidates = nil
+				addCandidate := func(u string) {
+					if u == "" {
+						return
+					}
+					for _, existing := range candidates {
+						if existing == u {
+							return
+						}
+					}
+					candidates = append(candidates, u)
+				}
+				if localProf, err := cfg.ResolveProvider("local"); err == nil && strings.TrimSpace(localProf.BaseURL) != "" {
+					addCandidate(sseutil.NormalizeOpenAIBaseURL(localProf.BaseURL) + "/models")
+				} else {
+					addCandidate("http://127.0.0.1:8080/v1/models")
+				}
+				if ollamaProf, err := cfg.ResolveProvider("ollama"); err == nil && strings.TrimSpace(ollamaProf.BaseURL) != "" {
+					addCandidate(sseutil.NormalizeOpenAIBaseURL(ollamaProf.BaseURL) + "/models")
+				}
+				addCandidate("http://127.0.0.1:11434/api/tags")
+				if lmProf, err := cfg.ResolveProvider("lmstudio"); err == nil && strings.TrimSpace(lmProf.BaseURL) != "" {
+					addCandidate(sseutil.NormalizeOpenAIBaseURL(lmProf.BaseURL) + "/models")
+				} else {
+					addCandidate("http://127.0.0.1:1234/v1/models")
 				}
 			}
 		}

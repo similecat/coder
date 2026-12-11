@@ -10,12 +10,16 @@ import (
 	"strconv"
 	"strings"
 
+	"coder/internal/provider/sseutil"
 	"coder/internal/types"
 )
 
 const (
 	configDirName  = ".coder"
 	configFileName = "config.json"
+
+	// DefaultLocalEndpoint is the built-in default endpoint for the local OpenAI-compatible LLM provider.
+	DefaultLocalEndpoint = "http://127.0.0.1:8080/"
 )
 
 // Compatibility controls loading of GitHub Copilot and AGENTS.md ecosystems alongside .coder.
@@ -60,6 +64,7 @@ type Overrides struct {
 	LoadCopilotSkills       *bool
 	LoadAgentsMD            *bool
 	BaseURL                 string
+	LocalEndpoint           string
 	APIKey                  string
 	MaxSteps                int
 	MaxOutputBytes          int
@@ -97,8 +102,8 @@ func DefaultProviders() map[string]types.ProviderProfile {
 		"local": {
 			Name:         "local",
 			Type:         types.ProviderTypeOpenAICompat,
-			BaseURL:      "http://127.0.0.1:8080/v1",
-			DefaultModel: "local-model",
+			BaseURL:      DefaultLocalEndpoint,
+			DefaultModel: "",
 		},
 		"openai": {
 			Name:         "openai",
@@ -435,6 +440,13 @@ func (c *Config) Snapshot(activeProvider, activeModel string) SessionSnapshot {
 		}
 		snap.ProviderProfile = &cloned
 	}
+	if !strings.EqualFold(prov, "local") {
+		if _, localProf, ok := lookupProvider(c.Providers, "local"); ok {
+			if ep := strings.TrimSpace(localProf.BaseURL); ep != "" && ep != DefaultLocalEndpoint {
+				snap.LocalBaseURL = ep
+			}
+		}
+	}
 	return snap
 }
 
@@ -488,6 +500,13 @@ func ShadowedFields(nextCfg *Config, snap SessionSnapshot) []string {
 			}
 		}
 	}
+	if strings.TrimSpace(snap.LocalBaseURL) != "" && !strings.EqualFold(strings.TrimSpace(snap.Provider), "local") {
+		if nextLocal, err := nextCfg.ResolveProvider("local"); err == nil {
+			if strings.TrimSpace(nextLocal.BaseURL) != strings.TrimSpace(snap.LocalBaseURL) {
+				diffs = append(diffs, fmt.Sprintf("local.base_url=%q", nextLocal.BaseURL))
+			}
+		}
+	}
 	return diffs
 }
 
@@ -513,6 +532,7 @@ type partialProviderProfile struct {
 type partialConfig struct {
 	DefaultProvider   *string                           `json:"default_provider"`
 	DefaultModel      *string                           `json:"default_model"`
+	LocalEndpoint     *string                           `json:"local_endpoint"`
 	ApprovalPolicy    *string                           `json:"approval_policy"`
 	MaxSteps          *int                              `json:"max_steps"`
 	MaxOutputBytes    *int                              `json:"max_output_bytes"`
@@ -580,6 +600,25 @@ func mergeConfigFile(cfg *Config, path string) error {
 		}
 		if p.Compatibility.LoadAgentsMD != nil {
 			cfg.Compatibility.LoadAgentsMD = *p.Compatibility.LoadAgentsMD
+		}
+	}
+	if p.LocalEndpoint != nil {
+		if ep := strings.TrimSpace(*p.LocalEndpoint); ep != "" {
+			if cfg.Providers == nil {
+				cfg.Providers = make(map[string]types.ProviderProfile)
+			}
+			key, base, found := lookupProvider(cfg.Providers, "local")
+			if !found {
+				key = "local"
+				base = types.ProviderProfile{
+					Name: "local",
+					Type: types.ProviderTypeOpenAICompat,
+				}
+			} else {
+				base = cloneProviderProfile(base)
+			}
+			base.BaseURL = ep
+			cfg.Providers[key] = base
 		}
 	}
 	if len(p.Providers) > 0 {
@@ -721,7 +760,34 @@ func applyOverrides(cfg *Config, o Overrides) error {
 		cfg.DefaultProvider = v
 	}
 	if v := strings.TrimSpace(o.Model); v != "" {
+		if strings.TrimSpace(o.Provider) == "" {
+			if prefix, rest, ok := strings.Cut(v, "/"); ok && strings.EqualFold(prefix, "local") && strings.TrimSpace(rest) != "" {
+				cfg.DefaultProvider = "local"
+				v = strings.TrimSpace(rest)
+			}
+		}
 		cfg.DefaultModel = v
+	}
+	if ep := strings.TrimSpace(o.LocalEndpoint); ep != "" {
+		validated, err := sseutil.ValidateEndpointURL(ep)
+		if err != nil {
+			return fmt.Errorf("override local endpoint: %w", err)
+		}
+		if cfg.Providers == nil {
+			cfg.Providers = make(map[string]types.ProviderProfile)
+		}
+		key, prof, found := lookupProvider(cfg.Providers, "local")
+		if !found {
+			key = "local"
+			prof = types.ProviderProfile{
+				Name: "local",
+				Type: types.ProviderTypeOpenAICompat,
+			}
+		} else {
+			prof = cloneProviderProfile(prof)
+		}
+		prof.BaseURL = validated
+		cfg.Providers[key] = prof
 	}
 	if v := strings.TrimSpace(string(o.ApprovalPolicy)); v != "" {
 		pol, err := parseApprovalPolicy(v)

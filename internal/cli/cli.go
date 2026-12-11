@@ -17,6 +17,7 @@ import (
 	"coder/internal/bootstrap"
 	"coder/internal/config"
 	"coder/internal/provider/copilot"
+	"coder/internal/provider/sseutil"
 	"coder/internal/repl"
 	"coder/internal/types"
 )
@@ -186,7 +187,7 @@ func extractBenchInvocation(args []string) (bool, []string) {
 			case "-e", "--exec", "-v", "--version", "-h", "--help":
 				return false, nil
 			case "-p", "--provider", "-m", "--model", "-C", "--cwd",
-				"--base-url", "--api-key", "--max-steps", "--reasoning-effort":
+				"--base-url", "--local-endpoint", "--api-key", "--max-steps", "--reasoning-effort":
 				if !hasEq {
 					i++
 				}
@@ -320,6 +321,13 @@ func parseArgs(args []string) (parsedCLI, error) {
 				return p, err
 			}
 			p.overrides.BaseURL = v
+
+		case "--local-endpoint":
+			v, err := nextVal(name)
+			if err != nil {
+				return p, err
+			}
+			p.overrides.LocalEndpoint = v
 
 		case "--api-key":
 			v, err := nextVal(name)
@@ -942,6 +950,29 @@ func runConfigInit(
 	if parsed.overrides.Streaming != nil {
 		starter.Streaming = *parsed.overrides.Streaming
 	}
+	if ep := strings.TrimSpace(parsed.overrides.LocalEndpoint); ep != "" {
+		validated, err := sseutil.ValidateEndpointURL(ep)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "coder config init: %v\n", err)
+			return 1
+		}
+		key, prof, ok := starter.LookupProvider("local")
+		if !ok {
+			key = "local"
+			prof = types.ProviderProfile{Name: "local", Type: types.ProviderTypeOpenAICompat}
+		}
+		prof.BaseURL = validated
+		starter.Providers[key] = prof
+	}
+	if bu := strings.TrimSpace(parsed.overrides.BaseURL); bu != "" {
+		key, prof, ok := starter.LookupProvider(starter.DefaultProvider)
+		if !ok {
+			key = starter.DefaultProvider
+			prof = types.ProviderProfile{Name: key, Type: types.ProviderTypeOpenAICompat}
+		}
+		prof.BaseURL = bu
+		starter.Providers[key] = prof
+	}
 
 	if parsed.userScope {
 		targetPath, err := config.UserConfigPath(userHome)
@@ -1049,6 +1080,8 @@ Flags:
       --safe                     Require confirmation for all edits and commands (strict_ask)
       --copilot-compat=<bool>    Enable/disable GitHub Copilot instructions & skills
       --no-copilot-compat        Disable GitHub Copilot instructions & skills
+      --base-url <url>           Override active provider endpoint URL
+      --local-endpoint <url>     Override local LLM endpoint URL (default: http://127.0.0.1:8080/)
       --json                     Emit structured JSON result {output, metrics, provider, model, error}
   -q, --quiet                    Suppress tool progress and latency telemetry on stderr
       --max-steps <n>            Maximum tool-call iterations per turn
@@ -1100,6 +1133,7 @@ Global Flags:
       --copilot-compat=<true|false>   Toggle GitHub Copilot instructions & skills
       --no-copilot-compat             Disable GitHub Copilot instructions & skills
       --base-url <url>                Override provider endpoint URL
+      --local-endpoint <url>          Override local LLM endpoint URL (default: http://127.0.0.1:8080/)
       --api-key <key>                 Override provider API key
       --max-steps <n>                 Max agent steps per turn
       --reasoning-effort <level>      Model reasoning effort

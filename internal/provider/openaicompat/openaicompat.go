@@ -40,15 +40,15 @@ func New(profile types.ProviderProfile) (*Provider, error) {
 		return nil, err
 	}
 
-	baseURL := strings.TrimRight(strings.TrimSpace(profile.BaseURL), "/")
+	baseURL := sseutil.NormalizeOpenAIBaseURL(profile.BaseURL)
 	if baseURL == "" {
-		lowerName := strings.ToLower(profile.Name)
+		lowerName := strings.ToLower(strings.TrimSpace(profile.Name))
 		switch {
 		case strings.Contains(lowerName, "ollama"):
 			baseURL = "http://127.0.0.1:11434/v1"
 		case strings.Contains(lowerName, "lmstudio") || strings.Contains(lowerName, "lm-studio") || strings.Contains(lowerName, "lm studio"):
 			baseURL = "http://127.0.0.1:1234/v1"
-		case strings.Contains(lowerName, "llama") || strings.Contains(lowerName, "vllm"):
+		case lowerName == "local" || strings.Contains(lowerName, "llama") || strings.Contains(lowerName, "vllm"):
 			baseURL = "http://127.0.0.1:8080/v1"
 		case strings.Contains(lowerName, "openrouter"):
 			baseURL = "https://openrouter.ai/api/v1"
@@ -65,6 +65,11 @@ func New(profile types.ProviderProfile) (*Provider, error) {
 		apiKey:  apiKey,
 		client:  sseutil.NewHTTPClient(),
 	}, nil
+}
+
+// BaseURL returns the normalized API base URL used for HTTP requests.
+func (p *Provider) BaseURL() string {
+	return p.baseURL
 }
 
 // Name returns the configured provider name (defaulting to "openai_compat").
@@ -197,7 +202,7 @@ func ensureSchema(params map[string]any) map[string]any {
 	return params
 }
 
-func (p *Provider) buildRequestPayload(req types.ChatRequest, includeStreamOpts bool) oaiChatRequest {
+func (p *Provider) buildRequestPayload(req types.ChatRequest, stream bool, includeStreamOpts bool) oaiChatRequest {
 	model := req.Model
 	if model == "" {
 		model = p.profile.DefaultModel
@@ -283,9 +288,9 @@ func (p *Provider) buildRequestPayload(req types.ChatRequest, includeStreamOpts 
 		MaxTokens:          req.MaxTokens,
 		ReasoningEffort:    effort,
 		ChatTemplateKwargs: templateKwargs,
-		Stream:             true,
+		Stream:             stream,
 	}
-	if includeStreamOpts {
+	if stream && includeStreamOpts {
 		payload.StreamOptions = &oaiStreamOptions{IncludeUsage: true}
 	}
 	return payload
@@ -294,6 +299,11 @@ func (p *Provider) buildRequestPayload(req types.ChatRequest, includeStreamOpts 
 func isStreamOptionsError(body []byte) bool {
 	lower := strings.ToLower(string(body))
 	return strings.Contains(lower, "stream_options") || strings.Contains(lower, "include_usage")
+}
+
+func isJSONContentType(contentType string) bool {
+	lower := strings.ToLower(strings.TrimSpace(contentType))
+	return strings.Contains(lower, "application/json") || strings.Contains(lower, "+json")
 }
 
 func (p *Provider) resolveAutoModel(ctx context.Context) (string, error) {
@@ -326,7 +336,7 @@ func (p *Provider) resolveAutoModel(ctx context.Context) (string, error) {
 	return chosen, nil
 }
 
-func (p *Provider) doChatHTTP(ctx context.Context, payload oaiChatRequest) (*http.Response, error) {
+func (p *Provider) doChatHTTP(ctx context.Context, payload oaiChatRequest, streaming bool) (*http.Response, error) {
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal chat request: %w", err)
@@ -335,12 +345,13 @@ func (p *Provider) doChatHTTP(ctx context.Context, payload oaiChatRequest) (*htt
 	if err != nil {
 		return nil, fmt.Errorf("create http request: %w", err)
 	}
-	p.applyHeaders(httpReq, true)
+	p.applyHeaders(httpReq, streaming)
 	return p.client.Do(httpReq)
 }
 
-// StreamChat streams an OpenAI-compatible chat completion over SSE, handling reasoning tokens,
-// multi-chunk tool arguments, keyless local tool calls, and automatic fallback when stream_options is unsupported.
+// StreamChat executes an OpenAI-compatible chat completion over SSE streaming or non-streaming JSON,
+// handling reasoning tokens, multi-chunk tool arguments, keyless local tool calls, and automatic
+// fallback when stream_options is unsupported or the server returns application/json.
 func (p *Provider) StreamChat(ctx context.Context, req types.ChatRequest, onEvent func(types.StreamEvent)) (*types.ChatResponse, error) {
 	if strings.TrimSpace(req.Model) == "" && strings.TrimSpace(p.profile.DefaultModel) == "" {
 		resolved, err := p.resolveAutoModel(ctx)
@@ -349,21 +360,27 @@ func (p *Provider) StreamChat(ctx context.Context, req types.ChatRequest, onEven
 		}
 		req.Model = resolved
 	}
-	useStreamOpts := !p.disableStreamOptions.Load()
-	payload := p.buildRequestPayload(req, useStreamOpts)
 
-	httpResp, err := p.doChatHTTP(ctx, payload)
+	wantStream := true
+	if req.Stream != nil {
+		wantStream = *req.Stream
+	}
+
+	useStreamOpts := wantStream && !p.disableStreamOptions.Load()
+	payload := p.buildRequestPayload(req, wantStream, useStreamOpts)
+
+	httpResp, err := p.doChatHTTP(ctx, payload, wantStream)
 	if err != nil {
 		return nil, err
 	}
 
-	if httpResp.StatusCode == http.StatusBadRequest && useStreamOpts {
+	if httpResp.StatusCode == http.StatusBadRequest && wantStream && useStreamOpts {
 		errBody, _ := io.ReadAll(io.LimitReader(httpResp.Body, 64*1024))
 		_ = httpResp.Body.Close()
 		if isStreamOptionsError(errBody) {
 			p.disableStreamOptions.Store(true)
-			retryPayload := p.buildRequestPayload(req, false)
-			httpResp, err = p.doChatHTTP(ctx, retryPayload)
+			retryPayload := p.buildRequestPayload(req, true, false)
+			httpResp, err = p.doChatHTTP(ctx, retryPayload, true)
 			if err != nil {
 				return nil, err
 			}
@@ -379,10 +396,148 @@ func (p *Provider) StreamChat(ctx context.Context, req types.ChatRequest, onEven
 		return nil, fmt.Errorf("openai_compat HTTP %d: %s", httpResp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
 
-	return parseSSEStream(httpResp.Body, onEvent)
+	var resp *types.ChatResponse
+	if !wantStream || isJSONContentType(httpResp.Header.Get("Content-Type")) {
+		resp, err = parseJSONCompletion(httpResp.Body, onEvent)
+	} else {
+		resp, err = parseSSEStream(httpResp.Body, onEvent)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if resp.Model == "" {
+		resp.Model = payload.Model
+	}
+	return resp, nil
+}
+
+type oaiCompletionResponse struct {
+	Model   string `json:"model"`
+	Choices []struct {
+		Index        int    `json:"index"`
+		FinishReason string `json:"finish_reason"`
+		Message      struct {
+			Role             string `json:"role"`
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
+			ToolCalls        []struct {
+				ID       string `json:"id"`
+				Type     string `json:"type"`
+				Function struct {
+					Name      string          `json:"name"`
+					Arguments json.RawMessage `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"message"`
+	} `json:"choices"`
+	Usage *struct {
+		PromptTokens        int `json:"prompt_tokens"`
+		CompletionTokens    int `json:"completion_tokens"`
+		PromptTokensDetails *struct {
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+	} `json:"usage"`
+	Error *struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	} `json:"error"`
+}
+
+func parseJSONCompletion(body io.Reader, onEvent func(types.StreamEvent)) (*types.ChatResponse, error) {
+	emit := func(ev types.StreamEvent) {
+		if onEvent != nil {
+			onEvent(ev)
+		}
+	}
+
+	var parsed oaiCompletionResponse
+	if err := json.NewDecoder(io.LimitReader(body, 16*1024*1024)).Decode(&parsed); err != nil {
+		return nil, fmt.Errorf("decode completion response: %w", err)
+	}
+
+	if parsed.Error != nil && parsed.Error.Message != "" {
+		respErr := fmt.Errorf("provider error: %s", parsed.Error.Message)
+		emit(types.StreamEvent{Type: types.EventError, Err: respErr})
+		return nil, respErr
+	}
+
+	var (
+		content    string
+		stopReason string
+		toolCalls  []types.ToolCall
+		inTokens   int
+		outTokens  int
+		cachedTok  int
+	)
+
+	if len(parsed.Choices) > 0 {
+		ch := parsed.Choices[0]
+		stopReason = ch.FinishReason
+
+		reasoning := ch.Message.ReasoningContent
+		if reasoning == "" {
+			reasoning = ch.Message.Reasoning
+		}
+		if reasoning != "" {
+			emit(types.StreamEvent{
+				Type: types.EventReasoningDelta,
+				Text: reasoning,
+			})
+		}
+
+		content = ch.Message.Content
+		if content != "" {
+			emit(types.StreamEvent{
+				Type: types.EventTextDelta,
+				Text: content,
+			})
+		}
+
+		if len(ch.Message.ToolCalls) > 0 {
+			toolCalls = make([]types.ToolCall, 0, len(ch.Message.ToolCalls))
+			for i, tc := range ch.Message.ToolCalls {
+				id := strings.TrimSpace(tc.ID)
+				if id == "" {
+					id = fmt.Sprintf("call_%d", i+1)
+				}
+				rawArgs := normalizeArgumentsString(tc.Function.Arguments)
+				toolCalls = append(toolCalls, types.ToolCall{
+					ID:        id,
+					Name:      tc.Function.Name,
+					Arguments: json.RawMessage(rawArgs),
+				})
+			}
+		}
+	}
+
+	if parsed.Usage != nil {
+		inTokens = parsed.Usage.PromptTokens
+		outTokens = parsed.Usage.CompletionTokens
+		if parsed.Usage.PromptTokensDetails != nil {
+			cachedTok = parsed.Usage.PromptTokensDetails.CachedTokens
+		}
+		emit(types.StreamEvent{
+			Type:         types.EventUsage,
+			InputTokens:  inTokens,
+			OutputTokens: outTokens,
+			CachedTokens: cachedTok,
+		})
+	}
+
+	return &types.ChatResponse{
+		Model:        strings.TrimSpace(parsed.Model),
+		Content:      content,
+		ToolCalls:    toolCalls,
+		InputTokens:  inTokens,
+		OutputTokens: outTokens,
+		CachedTokens: cachedTok,
+		StopReason:   stopReason,
+	}, nil
 }
 
 type oaiStreamChunk struct {
+	Model   string `json:"model"`
 	Choices []struct {
 		Index        int     `json:"index"`
 		FinishReason *string `json:"finish_reason"`
@@ -427,6 +582,7 @@ func parseSSEStream(body io.Reader, onEvent func(types.StreamEvent)) (*types.Cha
 	reader := sseutil.NewSSEReader(body)
 	var (
 		contentBuf strings.Builder
+		modelName  string
 		stopReason string
 		inTokens   int
 		outTokens  int
@@ -462,6 +618,10 @@ func parseSSEStream(body io.Reader, onEvent func(types.StreamEvent)) (*types.Cha
 		var chunk oaiStreamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return nil, fmt.Errorf("decode sse chunk: %w", err)
+		}
+
+		if chunk.Model != "" && modelName == "" {
+			modelName = strings.TrimSpace(chunk.Model)
 		}
 
 		if chunk.Error != nil && chunk.Error.Message != "" {
@@ -560,6 +720,7 @@ func parseSSEStream(body io.Reader, onEvent func(types.StreamEvent)) (*types.Cha
 	}
 
 	return &types.ChatResponse{
+		Model:        modelName,
 		Content:      contentBuf.String(),
 		ToolCalls:    toolCalls,
 		InputTokens:  inTokens,

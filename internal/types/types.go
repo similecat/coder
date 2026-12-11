@@ -228,10 +228,12 @@ type ChatRequest struct {
 	Temperature     *float64         `json:"temperature,omitempty"`
 	MaxTokens       int              `json:"max_tokens,omitempty"`
 	ReasoningEffort string           `json:"reasoning_effort,omitempty"`
+	Stream          *bool            `json:"stream,omitempty"`
 }
 
 // ChatResponse is the completed assistant response from a single LLM round-trip.
 type ChatResponse struct {
+	Model        string     `json:"model,omitempty"`
 	Content      string     `json:"content"`
 	ToolCalls    []ToolCall `json:"tool_calls,omitempty"`
 	InputTokens  int        `json:"input_tokens,omitempty"`

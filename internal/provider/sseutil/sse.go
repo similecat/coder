@@ -146,6 +146,72 @@ func (r *SSEReader) Next() (SSEEvent, error) {
 	return SSEEvent{}, io.EOF
 }
 
+// NormalizeOpenAIBaseURL normalizes an OpenAI-compatible endpoint base URL so that bare origins
+// like "http://127.0.0.1:8080/" resolve to "http://127.0.0.1:8080/v1", while preserving explicit
+// non-empty paths such as "/v1", "/api/v1", or "/openai".
+func NormalizeOpenAIBaseURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return strings.TrimRight(trimmed, "/")
+	}
+
+	p := strings.TrimRight(u.Path, "/")
+	lowerPath := strings.ToLower(p)
+	switch {
+	case strings.HasSuffix(lowerPath, "/chat/completions"):
+		p = p[:len(p)-len("/chat/completions")]
+	case strings.HasSuffix(lowerPath, "/models"):
+		p = p[:len(p)-len("/models")]
+	}
+	p = strings.TrimRight(p, "/")
+	if p == "" {
+		p = "/v1"
+	}
+	u.Path = p
+	u.RawPath = ""
+	return strings.TrimRight(u.String(), "/")
+}
+
+// ValidateEndpointURL validates that raw is an http:// or https:// URL with a non-empty host.
+func ValidateEndpointURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("endpoint URL cannot be empty")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid endpoint URL %q: %w", trimmed, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("endpoint URL %q must start with http:// or https://", trimmed)
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return "", fmt.Errorf("endpoint URL %q must include a host", trimmed)
+	}
+	return trimmed, nil
+}
+
+// IsLoopbackURL reports whether raw targets a loopback host (127.0.0.1, localhost, ::1).
+func IsLoopbackURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
 // IsLocalProvider reports whether profile targets a local inference server
 // (e.g. 127.0.0.1, localhost, Ollama, llama.cpp, vLLM, LM Studio) that may run without an API key.
 func IsLocalProvider(profile types.ProviderProfile) bool {

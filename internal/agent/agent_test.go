@@ -182,3 +182,37 @@ func TestCompactPreservesUserTurnBoundariesAndToolPairs(t *testing.T) {
 		t.Fatalf("expected compaction to slice cleanly on RoleUser boundary 'turn 2', got %+v", hist)
 	}
 }
+
+func TestRunChatTurnPropagatesStreamingAndResolvedAutoModel(t *testing.T) {
+	prov := &scriptedChatProvider{
+		steps: []*types.ChatResponse{
+			{Model: "discovered-local-7b", Content: "ok"},
+		},
+	}
+
+	ag, err := New(Options{
+		Provider:  prov,
+		Model:     "",
+		Streaming: false,
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	// Reset initial default model to simulate auto-discovery provider (like local).
+	ag.model = ""
+	ag.configuredModel = ""
+
+	_, metrics, err := ag.RunTurn(context.Background(), "hello", nil)
+	if err != nil {
+		t.Fatalf("RunTurn failed: %v", err)
+	}
+	if len(prov.reqs) != 1 || prov.reqs[0].Stream == nil || *prov.reqs[0].Stream != false {
+		t.Fatalf("expected req.Stream=false, got %+v", prov.reqs)
+	}
+	if metrics.Model != "discovered-local-7b" {
+		t.Fatalf("metrics.Model = %q, want discovered-local-7b", metrics.Model)
+	}
+	if ag.Model() != "discovered-local-7b" || ag.ConfiguredModel() != "" {
+		t.Fatalf("expected active=discovered-local-7b and configured=\"\", got active=%q configured=%q", ag.Model(), ag.ConfiguredModel())
+	}
+}

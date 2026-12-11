@@ -608,3 +608,82 @@ func TestCLIConfigSavePersistsForNextSession(t *testing.T) {
 		t.Fatalf("saved config did not persist expected values: %+v", shown)
 	}
 }
+
+func TestCLILocalEndpointFlagConfigAndDoctorProbe(t *testing.T) {
+	clearTestEnv(t)
+	ws := t.TempDir()
+	home := t.TempDir()
+
+	// Mock OpenAI-compatible local LLM server at root URL (no /v1 in flag, expects /v1/models).
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"local-coder-7b"}]}`))
+	}))
+	defer srv.Close()
+
+	// 1. `coder --local-endpoint <url> config save` persists local endpoint even when default provider is copilot.
+	var stdout, stderr bytes.Buffer
+	code := ExecuteWithOptions(RunOptions{
+		Args:     []string{"-C", ws, "--local-endpoint", srv.URL + "/", "config", "save"},
+		Stdout:   &stdout,
+		Stderr:   &stderr,
+		UserHome: home,
+	})
+	if code != 0 {
+		t.Fatalf("config save with --local-endpoint failed (%d): %s", code, stderr.String())
+	}
+
+	// 2. `coder doctor --json` probes the normalized /v1/models URL of the saved local endpoint.
+	stdout.Reset()
+	stderr.Reset()
+	code = ExecuteWithOptions(RunOptions{
+		Args:     []string{"-C", ws, "doctor", "--json"},
+		Stdout:   &stdout,
+		Stderr:   &stderr,
+		UserHome: home,
+	})
+	if code != 0 {
+		t.Fatalf("doctor failed (%d): %s", code, stderr.String())
+	}
+	var report DoctorReport
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("unmarshal doctor JSON: %v", err)
+	}
+	if report.LocalEndpoint != srv.URL+"/" {
+		t.Fatalf("report.LocalEndpoint = %q, want %q", report.LocalEndpoint, srv.URL+"/")
+	}
+	foundReachable := false
+	for _, c := range report.Checks {
+		if c.Name == "local-llm" && c.Status == "ok" && strings.Contains(c.Detail, srv.URL+"/v1/models") {
+			foundReachable = true
+		}
+	}
+	if !foundReachable {
+		t.Fatalf("expected reachable local-llm check for %s/v1/models, got checks=%+v", srv.URL, report.Checks)
+	}
+
+	// 3. `coder config init --local-endpoint <url>` embeds the custom endpoint in starter config.
+	initWS := t.TempDir()
+	stdout.Reset()
+	stderr.Reset()
+	code = ExecuteWithOptions(RunOptions{
+		Args:     []string{"-C", initWS, "--local-endpoint", "http://127.0.0.1:9000/", "config", "init"},
+		Stdout:   &stdout,
+		Stderr:   &stderr,
+		UserHome: home,
+	})
+	if code != 0 {
+		t.Fatalf("config init with --local-endpoint failed (%d): %s", code, stderr.String())
+	}
+	rawInit, err := os.ReadFile(filepath.Join(initWS, ".coder", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawInit), `"http://127.0.0.1:9000/"`) {
+		t.Fatalf("config init did not embed --local-endpoint:\n%s", rawInit)
+	}
+}

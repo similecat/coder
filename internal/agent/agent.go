@@ -392,6 +392,7 @@ func (a *Agent) runChatTurn(
 	model := a.model
 	sysPrompt := a.currentSystemPromptLocked()
 	effort := a.reasoningEffort
+	streaming := a.streaming
 	maxSteps := a.maxSteps
 	if estimateHistoryChars(a.history) > a.maxHistoryChars {
 		a.compactLocked(4)
@@ -425,14 +426,17 @@ func (a *Agent) runChatTurn(
 		}
 		sysPrompt = a.currentSystemPromptLocked()
 		model = a.model
+		streaming = a.streaming
 		a.mu.Unlock()
 
+		streamFlag := streaming
 		req := types.ChatRequest{
 			Model:           model,
 			SystemPrompt:    sysPrompt,
 			Messages:        msgsSnapshot,
 			Tools:           defs,
 			ReasoningEffort: effort,
+			Stream:          &streamFlag,
 		}
 
 		resp, err := cp.StreamChat(ctx, req, safeEmit)
@@ -441,6 +445,15 @@ func (a *Agent) runChatTurn(
 			metrics.TTFT = ttft
 			metrics.TotalDuration = time.Since(turnStart)
 			return lastAssistantText, metrics, err
+		}
+
+		if resolved := strings.TrimSpace(resp.Model); resolved != "" {
+			metrics.Model = resolved
+			a.mu.Lock()
+			if a.configuredModel == "" {
+				a.model = resolved
+			}
+			a.mu.Unlock()
 		}
 
 		if !gotFirstOutput {

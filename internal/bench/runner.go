@@ -22,6 +22,7 @@ type SuiteOptions struct {
 	Provider        string
 	Model           string
 	BaseURL         string
+	LocalEndpoint   string
 	APIKey          string
 	CopilotCompat   *bool
 	TimeoutSec      int
@@ -233,6 +234,7 @@ func RunProblem(ctx context.Context, prob Problem, opts SuiteOptions) ProblemRes
 			FullAuto:        true,
 			CopilotCompat:   opts.CopilotCompat,
 			BaseURL:         opts.BaseURL,
+			LocalEndpoint:   opts.LocalEndpoint,
 			APIKey:          opts.APIKey,
 			MaxSteps:        opts.MaxSteps,
 			ReasoningEffort: opts.ReasoningEffort,

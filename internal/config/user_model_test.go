@@ -208,3 +208,54 @@ func TestSaveUserSessionConfigDoesNotOverwriteInvalidConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveUserProviderBaseURLAndSessionLocalEndpointPersistence(t *testing.T) {
+	clearCoderEnv(t)
+	home := t.TempDir()
+	ws := t.TempDir()
+
+	path, err := UserConfigPath(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const existing = `{"default_provider":"copilot","local_endpoint":"http://127.0.0.1:7777/","providers":{"copilot":{"api_key":"stored_secret"}}}`
+	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	saved, err := SaveUserProviderBaseURL(home, "local", "http://127.0.0.1:8888/")
+	if err != nil || saved != path {
+		t.Fatalf("SaveUserProviderBaseURL: path=%q err=%v", saved, err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "stored_secret") || strings.Contains(string(raw), "local_endpoint") {
+		t.Fatalf("unexpected saved JSON: %s", raw)
+	}
+
+	loaded, err := Load(ws, home, Overrides{LocalEndpoint: "http://127.0.0.1:9191/"})
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	// Active provider is still copilot, but SaveUserSessionConfig should persist customized local endpoint too.
+	snap := loaded.Snapshot("copilot", "")
+	if snap.LocalBaseURL != "http://127.0.0.1:9191/" {
+		t.Fatalf("Snapshot.LocalBaseURL = %q, want http://127.0.0.1:9191/", snap.LocalBaseURL)
+	}
+	if _, err := SaveUserSessionConfig(home, snap); err != nil {
+		t.Fatalf("SaveUserSessionConfig failed: %v", err)
+	}
+
+	reloaded, err := Load(ws, home, Overrides{})
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	if prof, err := reloaded.ResolveProvider("local"); err != nil || prof.BaseURL != "http://127.0.0.1:9191/" {
+		t.Fatalf("expected persisted local endpoint http://127.0.0.1:9191/, got %+v err=%v", prof, err)
+	}
+}

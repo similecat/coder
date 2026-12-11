@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -294,5 +296,110 @@ func TestConfigSaveKeepsCopilotAutoWhenModelWasDynamicallyResolved(t *testing.T)
 	}
 	if nextCfg.ApprovalPolicy != types.ApprovalFullAuto {
 		t.Fatalf("expected saved policy full_auto, got %q", nextCfg.ApprovalPolicy)
+	}
+}
+
+func TestUnifiedLocalModelDiscoverySwitchingAndEndpointCommand(t *testing.T) {
+	t.Setenv("CODER_MODEL", "")
+	t.Setenv("CODER_PROVIDER", "")
+	t.Setenv("CODER_BASE_URL", "")
+	ws, home := t.TempDir(), t.TempDir()
+
+	localSrv1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"Qwen2.5-Coder-14B","context_length":32768}]}`))
+		case "/v1/chat/completions":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"model":"Qwen2.5-Coder-14B","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"local-ok"}}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer localSrv1.Close()
+
+	localSrv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-r1-local"}]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer localSrv2.Close()
+
+	mockCopilot := &mockREPLProvider{name: "copilot", models: []types.ModelInfo{{ID: "claude-sonnet-4.5"}}}
+	rt, err := bootstrap.Build(bootstrap.Options{
+		WorkspaceDir:   ws,
+		UserHome:       home,
+		CustomProvider: mockCopilot,
+		Overrides:      config.Overrides{LocalEndpoint: localSrv1.URL + "/"},
+	})
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+
+	var out, stderr bytes.Buffer
+	s := &sessionState{rt: rt, stdout: &out, stderr: &stderr}
+	run := func(cmd string) error {
+		t.Helper()
+		_, err := s.handleSlashCommand(context.Background(), cmd)
+		return err
+	}
+
+	// 1. /model list surfaces both Copilot models and local models from configured endpoint.
+	if err := run("/model list"); err != nil {
+		t.Fatalf("/model list failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "claude-sonnet-4.5") || !strings.Contains(out.String(), "local/Qwen2.5-Coder-14B") {
+		t.Fatalf("expected unified model list with copilot + local models, got:\n%s", out.String())
+	}
+
+	// 2. Bare local model name auto-switches from copilot to local (canonical casing) and --save persists.
+	out.Reset()
+	if err := run("/model qwen2.5-coder-14b --save"); err != nil {
+		t.Fatalf("/model auto-switch failed: %v", err)
+	}
+	if rt.Agent.ProviderName() != "local" || rt.Agent.Model() != "Qwen2.5-Coder-14B" {
+		t.Fatalf("expected provider=local model=Qwen2.5-Coder-14B, got %s/%s", rt.Agent.ProviderName(), rt.Agent.Model())
+	}
+
+	// 3. Running a turn on local uses non-streaming JSON (default streaming=false) and succeeds.
+	text, metrics, err := rt.Agent.RunTurn(context.Background(), "hello local", nil)
+	if err != nil || text != "local-ok" || metrics.Model != "Qwen2.5-Coder-14B" {
+		t.Fatalf("local RunTurn failed: text=%q metrics=%+v err=%v", text, metrics, err)
+	}
+
+	// 4. /endpoint <url> --save updates and hot-reloads the live local provider and persists to ~/.coder/config.json.
+	out.Reset()
+	if err := run("/endpoint " + localSrv2.URL + "/ --save"); err != nil {
+		t.Fatalf("/endpoint --save failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "deepseek-r1-local") || !strings.Contains(out.String(), "Saved local endpoint") {
+		t.Fatalf("unexpected /endpoint output:\n%s", out.String())
+	}
+
+	// 5. /provider local --base-url <url> --save also updates endpoint cleanly.
+	out.Reset()
+	if err := run("/provider local deepseek-r1-local --base-url " + localSrv2.URL + "/ --save"); err != nil {
+		t.Fatalf("/provider --base-url --save failed: %v", err)
+	}
+
+	// 6. Fresh session starts directly with persisted local provider, endpoint, and model!
+	rtNext, err := bootstrap.Build(bootstrap.Options{
+		WorkspaceDir: ws,
+		UserHome:     home,
+	})
+	if err != nil {
+		t.Fatalf("bootstrap next session: %v", err)
+	}
+	t.Cleanup(func() { _ = rtNext.Close() })
+	if rtNext.Agent.ProviderName() != "local" || rtNext.Agent.Model() != "deepseek-r1-local" {
+		t.Fatalf("next session mismatch: provider=%q model=%q", rtNext.Agent.ProviderName(), rtNext.Agent.Model())
+	}
+	if prof, err := rtNext.Config.ResolveProvider("local"); err != nil || prof.BaseURL != localSrv2.URL+"/" {
+		t.Fatalf("next session local endpoint = %+v err=%v", prof, err)
 	}
 }

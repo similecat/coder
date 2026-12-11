@@ -17,6 +17,7 @@ import (
 	"coder/internal/permissions"
 	"coder/internal/prompt"
 	"coder/internal/provider"
+	"coder/internal/provider/sseutil"
 	"coder/internal/tools"
 	"coder/internal/types"
 )
@@ -303,6 +304,59 @@ func (r *Runtime) SwitchProvider(providerName string, modelOverride string) erro
 		_ = oldProv.Close()
 	}
 	return nil
+}
+
+// SetProviderBaseURL updates the base_url for providerName in r.Config and hot-reloads
+// the active provider immediately if providerName is currently active.
+func (r *Runtime) SetProviderBaseURL(providerName, baseURL string) error {
+	if r == nil || r.Config == nil {
+		return fmt.Errorf("runtime configuration is not initialized")
+	}
+	target := strings.TrimSpace(providerName)
+	if target == "" {
+		return fmt.Errorf("provider name cannot be empty")
+	}
+	validated, err := sseutil.ValidateEndpointURL(baseURL)
+	if err != nil {
+		return err
+	}
+	if r.Config.Providers == nil {
+		r.Config.Providers = make(map[string]types.ProviderProfile)
+	}
+	key, prof, ok := r.Config.LookupProvider(target)
+	if !ok {
+		key = target
+		prof = types.ProviderProfile{
+			Name: key,
+			Type: types.ProviderTypeOpenAICompat,
+		}
+	}
+	prof.BaseURL = validated
+	r.Config.Providers[key] = prof
+
+	if r.Agent != nil && strings.EqualFold(r.Agent.ProviderName(), key) {
+		return r.SwitchProvider(key, r.Agent.ConfiguredModel())
+	}
+	return nil
+}
+
+// ListProviderModels queries the live model catalog of a named configured provider
+// without changing the active session provider, returning models and the configured endpoint URL.
+func (r *Runtime) ListProviderModels(ctx context.Context, providerName string) ([]types.ModelInfo, string, error) {
+	if r == nil || r.Config == nil {
+		return nil, "", fmt.Errorf("runtime configuration is not initialized")
+	}
+	prof, err := r.Config.ResolveProvider(providerName)
+	if err != nil {
+		return nil, "", err
+	}
+	prov, err := provider.New(prof)
+	if err != nil {
+		return nil, prof.BaseURL, err
+	}
+	defer func() { _ = prov.Close() }()
+	models, err := prov.ListModels(ctx)
+	return models, prof.BaseURL, err
 }
 
 // Close shuts down the Agent and active Provider cleanly.

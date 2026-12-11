@@ -350,3 +350,143 @@ func TestAzureAndListModels(t *testing.T) {
 		}
 	})
 }
+
+func TestLocalRootEndpointNormalizationAndAutoDiscovery(t *testing.T) {
+	var gotModelsPath, gotChatPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			gotModelsPath = r.URL.Path
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"nomic-embed-text"},{"id":"qwen2.5-coder-14b","context_length":32768}]}`))
+		case "/v1/chat/completions":
+			gotChatPath = r.URL.Path
+			body, _ := io.ReadAll(r.Body)
+			var req map[string]any
+			if err := json.Unmarshal(body, &req); err != nil {
+				t.Fatalf("decode chat req: %v", err)
+			}
+			if req["model"] != "qwen2.5-coder-14b" {
+				t.Errorf("expected auto-discovered model qwen2.5-coder-14b, got %v", req["model"])
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"model\":\"qwen2.5-coder-14b\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ready\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Root URL with trailing slash (just like http://127.0.0.1:8080/) should normalize to /v1.
+	p, err := New(types.ProviderProfile{
+		Name:    "local",
+		Type:    types.ProviderTypeOpenAICompat,
+		BaseURL: srv.URL + "/",
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	if p.BaseURL() != srv.URL+"/v1" {
+		t.Fatalf("BaseURL() = %q, want %q", p.BaseURL(), srv.URL+"/v1")
+	}
+
+	resp, err := p.StreamChat(context.Background(), types.ChatRequest{
+		Messages: []types.Message{{Role: types.RoleUser, Content: "ping"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("StreamChat failed: %v", err)
+	}
+	if gotModelsPath != "/v1/models" || gotChatPath != "/v1/chat/completions" {
+		t.Fatalf("unexpected paths: models=%q chat=%q", gotModelsPath, gotChatPath)
+	}
+	if resp.Model != "qwen2.5-coder-14b" || resp.Content != "ready" {
+		t.Fatalf("unexpected resp: %+v", resp)
+	}
+
+	// Empty BaseURL on provider named "local" defaults to http://127.0.0.1:8080/v1.
+	defLocal, err := New(types.ProviderProfile{Name: "local", Type: types.ProviderTypeOpenAICompat})
+	if err != nil {
+		t.Fatalf("New default local failed: %v", err)
+	}
+	if defLocal.BaseURL() != "http://127.0.0.1:8080/v1" {
+		t.Fatalf("default local BaseURL() = %q, want http://127.0.0.1:8080/v1", defLocal.BaseURL())
+	}
+}
+
+func TestStreamChat_NonStreamingJSONAndContentTypeFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		if err := json.Unmarshal(body, &req); err != nil {
+			t.Fatalf("decode req: %v", err)
+		}
+		if req["stream"] == false {
+			if _, hasOpts := req["stream_options"]; hasOpts {
+				t.Errorf("stream_options must not be sent when stream=false")
+			}
+			if got := r.Header.Get("Accept"); got != "application/json" {
+				t.Errorf("Accept header = %q, want application/json", got)
+			}
+		}
+
+		// Always return standard OpenAI non-streaming JSON (tests both stream=false AND fallback when stream=true).
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"model": "qwen2.5-coder-7b",
+			"choices": [{
+				"index": 0,
+				"finish_reason": "tool_calls",
+				"message": {
+					"role": "assistant",
+					"reasoning_content": "checking files",
+					"content": "Calling read_file",
+					"tool_calls": [{
+						"id": "",
+						"type": "function",
+						"function": {"name": "read_file", "arguments": "{\"path\":\"go.mod\"}"}
+					}]
+				}
+			}],
+			"usage": {"prompt_tokens": 50, "completion_tokens": 12, "prompt_tokens_details": {"cached_tokens": 10}}
+		}`))
+	}))
+	defer srv.Close()
+
+	p, err := New(types.ProviderProfile{
+		Name:         "local",
+		Type:         types.ProviderTypeOpenAICompat,
+		BaseURL:      srv.URL + "/",
+		DefaultModel: "qwen2.5-coder-7b",
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+
+	for _, streamVal := range []bool{false, true} {
+		sv := streamVal
+		var gotText, gotReason string
+		var gotUsage bool
+		resp, err := p.StreamChat(context.Background(), types.ChatRequest{
+			Messages: []types.Message{{Role: types.RoleUser, Content: "hello"}},
+			Stream:   &sv,
+		}, func(ev types.StreamEvent) {
+			switch ev.Type {
+			case types.EventTextDelta:
+				gotText += ev.Text
+			case types.EventReasoningDelta:
+				gotReason += ev.Text
+			case types.EventUsage:
+				gotUsage = true
+			}
+		})
+		if err != nil {
+			t.Fatalf("StreamChat(stream=%t) failed: %v", streamVal, err)
+		}
+		if resp.Model != "qwen2.5-coder-7b" || resp.Content != "Calling read_file" || gotText != "Calling read_file" || gotReason != "checking files" || !gotUsage {
+			t.Fatalf("stream=%t unexpected resp/events: resp=%+v text=%q reason=%q usage=%t", streamVal, resp, gotText, gotReason, gotUsage)
+		}
+		if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "call_1" || resp.ToolCalls[0].Name != "read_file" || string(resp.ToolCalls[0].Arguments) != `{"path":"go.mod"}` {
+			t.Fatalf("stream=%t unexpected tool calls: %+v", streamVal, resp.ToolCalls)
+		}
+	}
+}

@@ -37,7 +37,13 @@ go build -o coder.exe .\cmd\coder
 # Run a single headless engineering task (auto-approves workspace edits by default; add --full-auto for commands)
 .\coder.exe exec --full-auto "Fix failing edge cases in scheduler.py and run python -m unittest"
 
-# Run against a local Ollama or llama.cpp model
+# Run against a local OpenAI-compatible LLM (default endpoint: http://127.0.0.1:8080/)
+.\coder.exe -p local exec --full-auto "Add unit tests for expr_engine.py"
+
+# Or override the local LLM endpoint and/or model directly
+.\coder.exe --local-endpoint http://127.0.0.1:8080/ -m local/qwen2.5-coder-14b exec --full-auto "Add unit tests"
+
+# Run against a local Ollama model
 .\coder.exe -p ollama -m qwen2.5-coder:14b exec --full-auto "Add unit tests for expr_engine.py"
 
 # Inspect active config, detected C++/Python toolchains, providers, instructions, and skills
@@ -57,7 +63,7 @@ go build -o coder.exe .\cmd\coder
 2. User config: `~/.coder/config.json` (`%USERPROFILE%\.coder\config.json` on Windows)
 3. Workspace config: `<repo>/.coder/config.json`
 4. Environment variables (`CODER_PROVIDER`, `CODER_MODEL`, `CODER_BASE_URL`, `CODER_API_KEY`, `CODER_APPROVAL_POLICY`, `CODER_COPILOT_COMPAT`, `CODER_MAX_STEPS`, `CODER_COMMAND_TIMEOUT_SEC`, `CODER_STREAM`)
-5. CLI flags (`-p/--provider`, `-m/--model`, `--base-url`, `--api-key`, `--full-auto`, `--safe`, `--no-copilot-compat`, etc.)
+5. CLI flags (`-p/--provider`, `-m/--model`, `--base-url`, `--local-endpoint`, `--api-key`, `--full-auto`, `--safe`, `--no-copilot-compat`, etc.)
 
 ### Example `~/.coder/config.json`
 
@@ -88,8 +94,8 @@ go build -o coder.exe .\cmd\coder
     },
     "local": {
       "type": "openai_compat",
-      "base_url": "http://127.0.0.1:8080/v1",
-      "default_model": "qwen2.5-coder-32b-instruct"
+      "base_url": "http://127.0.0.1:8080/",
+      "default_model": ""
     },
     "openai": {
       "type": "openai_compat",
@@ -120,7 +126,7 @@ go build -o coder.exe .\cmd\coder
 | `copilot` | `copilot_sdk` | GitHub Copilot CLI / SDK | Uses existing Copilot login (`copilot` -> `/login`) or `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` |
 | `ollama` | `openai_compat` | `http://127.0.0.1:11434/v1` | Local Ollama server (no API key needed) |
 | `lmstudio` | `openai_compat` | `http://127.0.0.1:1234/v1` | Local LM Studio server with auto-model discovery; pass `--reasoning-effort none` to disable `<think>` overhead on hybrid models |
-| `local` | `openai_compat` | `http://127.0.0.1:8080/v1` | `llama-server` (`llama.cpp`) or `vLLM` |
+| `local` | `openai_compat` | `http://127.0.0.1:8080/` | Default local OpenAI-compatible server (`llama-server`, `vLLM`, etc.); root URLs auto-resolve to `/v1`, auto-discovers models via `/v1/models`, configurable via `providers.local.base_url` / `local_endpoint`, `--local-endpoint`, or `/endpoint` |
 | `openai` | `openai_compat` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
 | `openrouter` | `openai_compat` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
 | `anthropic` | `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` (native `/v1/messages` SSE with `cache_control` prompt caching) |
@@ -215,9 +221,10 @@ Drop JSON tool specifications into `<repo>/.coder/tools/*.json` or `~/.coder/too
 | `/help` | Show available slash commands and keybindings |
 | `/login [--host <url>]` | Sign in to GitHub Copilot via browser/device OAuth and reload session |
 | `/config [show\|save\|path]` | View live session config (redacted) or save it to `~/.coder/config.json` |
-| `/provider [name] [model] [--save]` | Show active backend or switch provider (add `--save` to persist session config) |
-| `/model`, `/model list` | Show the active model and models available from the current provider |
-| `/model <id> [--save]` | Switch models; `--save` also saves the provider's default model for future sessions |
+| `/provider [name] [model] [--base-url <url>] [--save]` | Show active backend or switch provider/endpoint (add `--save` to persist session config) |
+| `/endpoint [<url> [--save]]` | Show or update the local LLM endpoint (default `http://127.0.0.1:8080/`; add `--save` to persist) |
+| `/model`, `/model list` | Show the active model, models from the active provider, and discovered local LLM models |
+| `/model <id> [--save]` | Switch models (auto-switches to `local` when a local model ID or `local/<id>` is chosen; `--save` persists) |
 | `/mode [smart_auto\|full_auto\|strict_ask] [--save]` | View or change tool approval policy (add `--save` to persist) |
 | `/compat [on\|off] [--save]` | Toggle Copilot instructions/skills compatibility & reload (add `--save` to persist) |
 | `/skills` | List discovered `.coder` and Copilot skills |

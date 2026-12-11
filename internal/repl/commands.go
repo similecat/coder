@@ -69,6 +69,9 @@ func (s *sessionState) handleSlashCommand(ctx context.Context, line string) (exi
 	case "/mode":
 		return false, s.cmdMode(args)
 
+	case "/approval":
+		return false, s.cmdApproval(args)
+
 	case "/maxsteps", "/max-steps":
 		return false, s.cmdMaxSteps(args)
 
@@ -101,7 +104,9 @@ func (s *sessionState) cmdHelp() {
   /skill <name> [--queue]                          Load & display a skill (optionally queue for next turn)
   /instructions                                    List loaded global & path-scoped instruction files
   /tools                                           List registered built-in and custom tools
-  /mode [smart_auto|full_auto|strict_ask] [--save] View or change live permission policy
+  /mode                                              Show current agent mode and approval policy
+  /mode [plan|ask|interactive|auto] [--save]         Switch agent mode (read-only, Q&A, full smart approvals, or autonomous)
+  /approval [smart_auto|full_auto|strict_ask] [--save] View or change approval policy independently
   /maxsteps [<n>] [--save]                       View or set max tool-call steps per turn (default: 40)
   /compat [on|off] [--save]                        Toggle Copilot instructions/skills compatibility & reload
   /compact [keep_turns]                            Compact conversation history and report reclaimed chars
@@ -187,7 +192,7 @@ func (s *sessionState) saveSessionConfig() error {
 
 	if s.rt.Gate != nil && s.rt.Gate.Policy() != snap.ApprovalPolicy {
 		s.printfErr(
-			"[note] temporary prompt approval (%q) was not persisted; saved approval_policy=%s (use '/mode %s --save' to persist it).\n",
+			"[note] temporary prompt approval (%q) was not persisted; saved approval_policy=%s (use '/approval %s --save' to persist it).\n",
 			s.rt.Gate.Policy(),
 			snap.ApprovalPolicy,
 			s.rt.Gate.Policy(),
@@ -892,12 +897,41 @@ func (s *sessionState) cmdMaxSteps(args []string) error {
 }
 
 func (s *sessionState) cmdMode(args []string) error {
+	if s.rt.Agent == nil {
+		return fmt.Errorf("agent is not initialized")
+	}
+	cleaned, save, err := extractSaveFlag(args)
+	if err != nil || len(cleaned) > 1 || (save && len(cleaned) == 0) {
+		return fmt.Errorf("usage: /mode [plan|ask|interactive|auto] [--save]")
+	}
+	if len(cleaned) == 0 {
+		s.printfOut("Agent mode: %s (approval: %s)\n", s.rt.Mode(), s.rt.Gate.Policy())
+		return nil
+	}
+
+	mode, parseErr := types.ParseAgentMode(cleaned[0])
+	if parseErr != nil {
+		return parseErr
+	}
+
+	s.rt.SetMode(mode)
+	if s.rt.Config != nil {
+		s.rt.Config.ApprovalPolicy = mode.ApprovalPolicy()
+	}
+	s.printfOut("Agent mode set to %s (approval: %s)\n", mode, mode.ApprovalPolicy())
+	if save {
+		return s.saveSessionConfig()
+	}
+	return nil
+}
+
+func (s *sessionState) cmdApproval(args []string) error {
 	if s.rt.Gate == nil {
 		return fmt.Errorf("permission gate is not initialized")
 	}
 	cleaned, save, err := extractSaveFlag(args)
 	if err != nil || len(cleaned) > 1 || (save && len(cleaned) == 0) {
-		return fmt.Errorf("usage: /mode [smart_auto|full_auto|strict_ask] [--save]")
+		return fmt.Errorf("usage: /approval [smart_auto|full_auto|strict_ask] [--save]")
 	}
 	if len(cleaned) == 0 {
 		s.printfOut("Approval policy: %s\n", s.rt.Gate.Policy())
@@ -909,12 +943,12 @@ func (s *sessionState) cmdMode(args []string) error {
 	switch raw {
 	case string(types.ApprovalSmartAuto):
 		policy = types.ApprovalSmartAuto
-	case string(types.ApprovalFullAuto), "yolo":
+	case string(types.ApprovalFullAuto):
 		policy = types.ApprovalFullAuto
-	case string(types.ApprovalStrictAsk), "safe":
+	case string(types.ApprovalStrictAsk):
 		policy = types.ApprovalStrictAsk
 	default:
-		return fmt.Errorf("invalid mode %q (expected smart_auto, full_auto, or strict_ask)", cleaned[0])
+		return fmt.Errorf("invalid approval policy %q (expected smart_auto, full_auto, or strict_ask)", cleaned[0])
 	}
 
 	s.rt.Gate.SetPolicy(policy)

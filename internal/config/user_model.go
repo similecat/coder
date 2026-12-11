@@ -16,6 +16,7 @@ import (
 type SessionSnapshot struct {
 	Provider          string
 	Model             string
+	Mode              types.AgentMode
 	ApprovalPolicy    types.ApprovalPolicy
 	MaxSteps          int
 	MaxOutputBytes    int
@@ -144,6 +145,8 @@ func SaveUserSessionConfig(userHome string, snap SessionSnapshot) (string, error
 		policy = parsed
 	}
 
+	mode := types.NormalizeAgentMode(string(snap.Mode))
+
 	path, root, err := readUserConfigRoot(userHome)
 	if err != nil {
 		return "", err
@@ -158,6 +161,9 @@ func SaveUserSessionConfig(userHome string, snap SessionSnapshot) (string, error
 		return "", err
 	}
 	if err := setUserConfigValue(root, "approval_policy", string(policy)); err != nil {
+		return "", err
+	}
+	if err := setUserConfigValue(root, "mode", string(mode)); err != nil {
 		return "", err
 	}
 	if snap.MaxSteps > 0 {

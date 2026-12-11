@@ -113,7 +113,7 @@ func TestConfigSavePersistsFullSessionStateForNextSession(t *testing.T) {
 	}
 
 	run("/model qwen2.5-coder:32b")
-	run("/mode strict_ask")
+	run("/approval strict_ask")
 	run("/compat off")
 
 	// Simulate user answering 'a' (always) on a one-off tool prompt during the turn:
@@ -205,8 +205,8 @@ func TestSlashMutatorSaveFlagsAndWorkspaceShadowWarning(t *testing.T) {
 	}
 	// Switch mode with --save (shadowed by workspace strict_ask!)
 	stderr.Reset()
-	if _, err := s.handleSlashCommand(context.Background(), "/mode full_auto --save"); err != nil {
-		t.Fatalf("/mode --save failed: %v", err)
+	if _, err := s.handleSlashCommand(context.Background(), "/approval full_auto --save"); err != nil {
+		t.Fatalf("/approval --save failed: %v", err)
 	}
 	if !strings.Contains(stderr.String(), "approval_policy=strict_ask") {
 		t.Fatalf("expected workspace shadowing warning for approval_policy, got: %s", stderr.String())
@@ -345,7 +345,7 @@ func TestConfigSaveKeepsCopilotAutoWhenModelWasDynamicallyResolved(t *testing.T)
 
 	var out, stderr bytes.Buffer
 	s := &sessionState{rt: rt, stdout: &out, stderr: &stderr}
-	if _, err := s.handleSlashCommand(context.Background(), "/mode full_auto --save"); err != nil {
+	if _, err := s.handleSlashCommand(context.Background(), "/approval full_auto --save"); err != nil {
 		t.Fatal(err)
 	}
 

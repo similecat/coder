@@ -249,6 +249,10 @@ func (s *sessionState) printBanner() {
 	if s.rt.Gate != nil {
 		policy = s.rt.Gate.Policy()
 	}
+	agentMode := types.DefaultAgentMode
+	if s.rt.Mode() != "" {
+		agentMode = s.rt.Mode()
+	}
 	compatState := "off"
 	if s.rt.Config != nil && (s.rt.Config.Compatibility.LoadCopilotInstructions || s.rt.Config.Compatibility.LoadCopilotSkills) {
 		compatState = "on"
@@ -263,11 +267,12 @@ func (s *sessionState) printBanner() {
 
 	_, _ = fmt.Fprintf(
 		s.stdout,
-		"%s | workspace: %s\nprovider: %s/%s | mode: %s | copilot-compat: %s\ncustomizations: %d global + %d/%d scoped instructions | %d skills | %d custom tools\n",
+		"%s | workspace: %s\nprovider: %s/%s | mode: %s | approval: %s | copilot-compat: %s\ncustomizations: %d global + %d/%d scoped instructions | %d skills | %d custom tools\n",
 		header,
 		s.rt.WorkspaceDir,
 		provName,
 		modelName,
+		agentMode,
 		policy,
 		compatState,
 		globalCount,

@@ -93,6 +93,23 @@ func (ts *Toolset) Tools() []types.Tool {
 	return out
 }
 
+// ToolsFor returns the tools appropriate for the given agent mode, in deterministic order.
+// Plan & Ask modes are read-only and expose only read/search tools; interactive & auto
+// modes expose the full toolset.
+func (ts *Toolset) ToolsFor(mode types.AgentMode) []types.Tool {
+	all := ts.Tools()
+	if !types.NormalizeAgentMode(string(mode)).IsReadOnly() {
+		return all
+	}
+	out := make([]types.Tool, 0, len(all))
+	for _, t := range all {
+		if t.Definition().Category == types.ToolCategoryRead {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // Definitions returns JSON Schema ToolDefinitions for all registered tools.
 func (ts *Toolset) Definitions() []types.ToolDefinition {
 	ts.mu.RLock()

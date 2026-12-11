@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"coder/internal/agent"
@@ -38,15 +39,19 @@ type Options struct {
 
 // Runtime bundles the active Agent, Config, Customizations, Permission Gate, and Toolset.
 type Runtime struct {
-	WorkspaceDir     string
-	UserHome         string
-	Config           *config.Config
-	Customizations   *customizations.Bundle
-	Gate             *permissions.Gate
-	Toolset          *tools.Toolset
-	Provider         types.Provider
-	Agent            *agent.Agent
+	WorkspaceDir   string
+	UserHome       string
+	Config         *config.Config
+	Customizations *customizations.Bundle
+	Gate           *permissions.Gate
+	Toolset        *tools.Toolset
+	Provider       types.Provider
+	Agent          *agent.Agent
 	startupOverrides config.Overrides
+
+	modeMu      sync.Mutex
+	promptBase  prompt.Options
+	currentMode types.AgentMode
 }
 
 // StartupConfig re-reads the configuration using the original command-line overrides.
@@ -202,6 +207,26 @@ func Build(opts Options) (*Runtime, error) {
 	}
 
 	compilerHint := detectQuickToolchainHint()
+	basePromptOpts := prompt.Options{
+		WorkspaceDir:      ws,
+		CompilerHint:      compilerHint,
+		Mode:              types.NormalizeAgentMode(string(cfg.Mode)),
+		ExtraSystemPrompt: opts.ExtraSystemPrompt,
+	}
+
+	rt := &Runtime{
+		WorkspaceDir:     ws,
+		UserHome:         userHome,
+		Config:           cfg,
+		Customizations:   bundle,
+		Gate:             gate,
+		Toolset:          ts,
+		Provider:         prov,
+		currentMode:      basePromptOpts.Mode,
+		promptBase:       basePromptOpts,
+		startupOverrides: opts.Overrides,
+	}
+
 	buildPrompt := func() string {
 		var scoped []types.InstructionDoc
 		if bundle.Instructions != nil && len(bundle.Instructions.ScopedInstructions) > 0 {
@@ -216,14 +241,16 @@ func Build(opts Options) (*Runtime, error) {
 		if bundle.Skills != nil {
 			skills = bundle.Skills.List()
 		}
-		return prompt.Build(prompt.Options{
+		base := prompt.Options{
 			WorkspaceDir:       ws,
 			CompilerHint:       compilerHint,
 			GlobalInstructions: global,
 			ScopedInstructions: scoped,
 			Skills:             skills,
 			ExtraSystemPrompt:  opts.ExtraSystemPrompt,
-		})
+			Mode:               rt.Mode(),
+		}
+		return prompt.Build(base)
 	}
 
 	initialPrompt := buildPrompt()
@@ -232,7 +259,7 @@ func Build(opts Options) (*Runtime, error) {
 		Model:              model,
 		SystemPrompt:       initialPrompt,
 		PromptBuilder:      buildPrompt,
-		Tools:              ts.Tools(),
+		Tools:              ts.ToolsFor(rt.currentMode),
 		WorkingDir:         ws,
 		MaxSteps:           cfg.MaxSteps,
 		MaxToolOutputBytes: cfg.MaxOutputBytes,
@@ -243,6 +270,7 @@ func Build(opts Options) (*Runtime, error) {
 		_ = prov.Close()
 		return nil, err
 	}
+	rt.Agent = ag
 
 	// Warm dynamic-catalog providers (e.g. Copilot SDK) asynchronously in the background so
 	// interactive `coder` prints the REPL prompt in <15ms while pre-warming the runtime & model list!
@@ -259,17 +287,36 @@ func Build(opts Options) (*Runtime, error) {
 		}
 	}
 
-	return &Runtime{
-		WorkspaceDir:     ws,
-		UserHome:         userHome,
-		Config:           cfg,
-		Customizations:   bundle,
-		Gate:             gate,
-		Toolset:          ts,
-		Provider:         prov,
-		Agent:            ag,
-		startupOverrides: opts.Overrides,
-	}, nil
+	return rt, nil
+}
+
+// Mode returns the active AgentMode for this session.
+func (r *Runtime) Mode() types.AgentMode {
+	r.modeMu.Lock()
+	defer r.modeMu.Unlock()
+	return r.currentMode
+}
+
+// SetMode switches the active AgentMode, updating tools, approval policy, and prompt context.
+func (r *Runtime) SetMode(mode types.AgentMode) {
+	normalized := types.NormalizeAgentMode(string(mode))
+	r.modeMu.Lock()
+	r.currentMode = normalized
+	r.promptBase.Mode = normalized
+	r.modeMu.Unlock()
+
+	if r.Toolset != nil {
+		filtered := r.Toolset.ToolsFor(normalized)
+		if r.Agent != nil {
+			_ = r.Agent.SetTools(context.Background(), filtered)
+		}
+	}
+	if r.Gate != nil {
+		r.Gate.SetPolicy(normalized.ApprovalPolicy())
+	}
+	if r.Config != nil {
+		r.Config.Mode = normalized
+	}
 }
 
 // SwitchProvider creates and activates a named provider profile from r.Config on the live Agent.

@@ -39,6 +39,7 @@ type DoctorReport struct {
 	ActiveProvider        string                 `json:"active_provider"`
 	EffectiveModel        string                 `json:"effective_model"`
 	LocalEndpoint         string                 `json:"local_endpoint,omitempty"`
+	Mode                  string                 `json:"mode"`
 	ApprovalPolicy        string                 `json:"approval_policy"`
 	Compatibility         config.Compatibility   `json:"compatibility"`
 	GlobalInstructions    int                    `json:"global_instructions"`
@@ -82,6 +83,7 @@ func runDoctorCommand(
 		WorkspaceConfigExists: fileExists(wsCfgPath),
 		ActiveProvider:        cfg.DefaultProvider,
 		EffectiveModel:        cfg.EffectiveModel(cfg.DefaultProvider),
+		Mode:                  types.NormalizeAgentMode(string(cfg.Mode)).String(),
 		ApprovalPolicy:        string(cfg.ApprovalPolicy),
 		Compatibility:         cfg.Compatibility,
 	}
@@ -170,7 +172,7 @@ func printDoctorReport(w io.Writer, r DoctorReport, bundle *customizations.Bundl
 	_, _ = fmt.Fprintf(w, "  Workspace:         %s\n", r.WorkspaceDir)
 	_, _ = fmt.Fprintf(w, "  User config:       %s (%s)\n", r.UserConfigPath, existsLabel(r.UserConfigExists))
 	_, _ = fmt.Fprintf(w, "  Workspace config:  %s (%s)\n", r.WorkspaceConfigPath, existsLabel(r.WorkspaceConfigExists))
-	_, _ = fmt.Fprintf(w, "  Active provider:   %s (model: %s, mode: %s)\n", r.ActiveProvider, r.EffectiveModel, r.ApprovalPolicy)
+	_, _ = fmt.Fprintf(w, "  Active provider:   %s (model: %s, mode: %s, approval: %s)\n", r.ActiveProvider, r.EffectiveModel, r.Mode, r.ApprovalPolicy)
 	if r.LocalEndpoint != "" {
 		_, _ = fmt.Fprintf(w, "  Local endpoint:    %s\n", r.LocalEndpoint)
 	}

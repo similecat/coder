@@ -187,7 +187,7 @@ func extractBenchInvocation(args []string) (bool, []string) {
 			case "-e", "--exec", "-v", "--version", "-h", "--help":
 				return false, nil
 			case "-p", "--provider", "-m", "--model", "-C", "--cwd",
-				"--base-url", "--local-endpoint", "--api-key", "--max-steps", "--reasoning-effort":
+				"--base-url", "--local-endpoint", "--api-key", "--max-steps", "--reasoning-effort", "--mode":
 				if !hasEq {
 					i++
 				}
@@ -270,6 +270,17 @@ func parseArgs(args []string) (parsedCLI, error) {
 				return p, err
 			}
 			p.overrides.Model = v
+
+		case "--mode":
+			v, err := nextVal(name)
+			if err != nil {
+				return p, err
+			}
+			mode, modeErr := types.ParseAgentMode(v)
+			if modeErr != nil {
+				return p, fmt.Errorf("--mode: %w", modeErr)
+			}
+			p.overrides.Mode = mode
 
 		case "-C", "--cwd":
 			v, err := nextVal(name)
@@ -1075,6 +1086,7 @@ or from piped stdin when prompt arguments are omitted or "-".
 Flags:
   -p, --provider <name>          Provider profile (copilot, ollama, local, openai, anthropic, ...)
   -m, --model <id>               Model identifier override
+      --mode <mode>              Agent mode: plan, ask, interactive, or auto (default: interactive)
   -C, --cwd <dir>                Workspace directory
       --full-auto, --yolo        Auto-approve all tool calls including shell commands
       --safe                     Require confirmation for all edits and commands (strict_ask)
@@ -1127,6 +1139,7 @@ Usage:
 Global Flags:
   -p, --provider <name>               Active provider profile (default: copilot)
   -m, --model <id>                    Model override
+      --mode <mode>                   Agent mode: plan, ask, interactive, or auto (default: interactive)
   -C, --cwd <dir>                     Workspace directory
       --full-auto, --yolo             Approve all edits and commands automatically
       --safe                          Confirm all edits and commands (strict_ask)

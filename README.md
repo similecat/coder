@@ -62,8 +62,8 @@ go build -o coder.exe .\cmd\coder
 1. Built-in defaults
 2. User config: `~/.coder/config.json` (`%USERPROFILE%\.coder\config.json` on Windows)
 3. Workspace config: `<repo>/.coder/config.json`
-4. Environment variables (`CODER_PROVIDER`, `CODER_MODEL`, `CODER_BASE_URL`, `CODER_API_KEY`, `CODER_APPROVAL_POLICY`, `CODER_COPILOT_COMPAT`, `CODER_MAX_STEPS`, `CODER_COMMAND_TIMEOUT_SEC`, `CODER_STREAM`)
-5. CLI flags (`-p/--provider`, `-m/--model`, `--base-url`, `--local-endpoint`, `--api-key`, `--full-auto`, `--safe`, `--no-copilot-compat`, etc.)
+4. Environment variables (`CODER_PROVIDER`, `CODER_MODEL`, `CODER_MODE`, `CODER_BASE_URL`, `CODER_API_KEY`, `CODER_APPROVAL_POLICY`, `CODER_COPILOT_COMPAT`, `CODER_MAX_STEPS`, `CODER_COMMAND_TIMEOUT_SEC`, `CODER_STREAM`)
+5. CLI flags (`-p/--provider`, `-m/--model`, `--mode`, `--base-url`, `--local-endpoint`, `--api-key`, `--full-auto`, `--safe`, `--no-copilot-compat`, etc.)
 
 ### Example `~/.coder/config.json`
 
@@ -71,6 +71,7 @@ go build -o coder.exe .\cmd\coder
 {
   "default_provider": "copilot",
   "default_model": "claude-sonnet-4.5",
+  "mode": "interactive",
   "approval_policy": "smart_auto",
   "max_steps": 40,
   "max_output_bytes": 32768,
@@ -204,7 +205,20 @@ Drop JSON tool specifications into `<repo>/.coder/tools/*.json` or `~/.coder/too
 
 ---
 
-## Approval Policies & Interactive REPL
+## Agent Modes, Approval Policies & Interactive REPL
+
+### Agent Modes
+
+`coder` chat sessions run in one of four agent modes, selectable via `--mode`, `CODER_MODE`, `"mode"` in config, or `/mode` in the REPL (default: `interactive`):
+
+| Mode | Behavior | Tool Access | Default Approval Policy |
+| --- | --- | --- | --- |
+| `plan` | Read-only analysis; produces step-by-step implementation plans | Read/search tools only | `strict_ask` |
+| `ask` | Q&A about the codebase; cites exact files & line ranges | Read/search tools only | `strict_ask` |
+| `interactive` | Full tool access with confirmation prompts for commands/external paths | All tools | `smart_auto` |
+| `auto` | Fully autonomous execution (`yolo`) | All tools | `full_auto` |
+
+Plan & Ask modes inject a dedicated system-prompt section and restrict the model to read-only tools (`read_file`, `list_dir`, `grep_search`, `load_skill`, and `read_only` custom tools) so mutations and shell commands are impossible, not just gated.
 
 ### Approval Modes
 
@@ -225,7 +239,9 @@ Drop JSON tool specifications into `<repo>/.coder/tools/*.json` or `~/.coder/too
 | `/endpoint [<url> [--save]]` | Show or update the local LLM endpoint (default `http://127.0.0.1:8080/`; add `--save` to persist) |
 | `/model`, `/model list` | Show the active model, models from the active provider, and discovered local LLM models |
 | `/model <id> [--save]` | Switch models (auto-switches to `local` when a local model ID or `local/<id>` is chosen; `--save` persists) |
-| `/mode [smart_auto\|full_auto\|strict_ask] [--save]` | View or change tool approval policy (add `--save` to persist) |
+| `/mode`, `/mode list` | Show the active agent mode and approval policy |
+| `/mode [plan\|ask\|interactive\|auto] [--save]` | Switch agent mode (add `--save` to persist) |
+| `/approval [smart_auto\|full_auto\|strict_ask] [--save]` | View or change tool approval policy (add `--save` to persist) |
 | `/compat [on\|off] [--save]` | Toggle Copilot instructions/skills compatibility & reload (add `--save` to persist) |
 | `/skills` | List discovered `.coder` and Copilot skills |
 | `/instructions` | List active global and `applyTo`-matched instruction files |

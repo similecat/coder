@@ -129,7 +129,9 @@ func TestREPLSlashCommandsAndLiveCompatReload(t *testing.T) {
 		"/skill telemetry-codec",
 		"/instructions",
 		"/tools",
-		"/mode full_auto",
+		"/mode",
+		"/mode auto",
+		"/approval full_auto",
 		"/model",
 		"/model mock-model-fast",
 		"/provider",
@@ -162,7 +164,8 @@ func TestREPLSlashCommandsAndLiveCompatReload(t *testing.T) {
 		"coder v0.1.0-test",
 		ws,
 		"provider: mockprov/mock-model-v1",
-		"mode: smart_auto",
+		"mode: interactive",
+		"approval: smart_auto",
 		"copilot-compat: on",
 		"2 global + 1/1 scoped instructions | 2 skills | 1 custom tools",
 	} {
@@ -183,6 +186,7 @@ func TestREPLSlashCommandsAndLiveCompatReload(t *testing.T) {
 		"lint_check",
 		"load_skill",
 		"Approval policy set to full_auto",
+		"Agent mode set to auto",
 		"Switched model to mock-model-fast",
 		"Configured providers",
 		"Copilot compatibility off: 1 global + 0/0 scoped instructions, 1 skills, 1 custom tools",
@@ -195,6 +199,9 @@ func TestREPLSlashCommandsAndLiveCompatReload(t *testing.T) {
 
 	if rt.Gate.Policy() != types.ApprovalFullAuto {
 		t.Errorf("Gate.Policy() = %q, want %q", rt.Gate.Policy(), types.ApprovalFullAuto)
+	}
+	if rt.Mode() != types.ModeAuto {
+		t.Errorf("Agent mode = %q, want %q", rt.Mode(), types.ModeAuto)
 	}
 	if rt.Agent.Model() != "mock-model-fast" {
 		t.Errorf("Agent.Model() = %q, want %q", rt.Agent.Model(), "mock-model-fast")

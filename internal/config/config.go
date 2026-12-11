@@ -42,6 +42,7 @@ func DefaultCompatibility() Compatibility {
 type Config struct {
 	DefaultProvider   string                           `json:"default_provider"`
 	DefaultModel      string                           `json:"default_model,omitempty"`
+	Mode              types.AgentMode                  `json:"mode"`
 	ApprovalPolicy    types.ApprovalPolicy             `json:"approval_policy"`
 	MaxSteps          int                              `json:"max_steps"`
 	MaxOutputBytes    int                              `json:"max_output_bytes"`
@@ -56,6 +57,7 @@ type Config struct {
 type Overrides struct {
 	Provider                string
 	Model                   string
+	Mode                    types.AgentMode
 	ApprovalPolicy          types.ApprovalPolicy
 	FullAuto                bool
 	Safe                    bool
@@ -134,6 +136,7 @@ func DefaultConfig() *Config {
 	return &Config{
 		DefaultProvider:   "copilot",
 		DefaultModel:      "",
+		Mode:              types.DefaultAgentMode,
 		ApprovalPolicy:    types.ApprovalSmartAuto,
 		MaxSteps:          40,
 		MaxOutputBytes:    32768,
@@ -420,6 +423,7 @@ func (c *Config) Snapshot(activeProvider, activeModel string) SessionSnapshot {
 	snap := SessionSnapshot{
 		Provider:          prov,
 		Model:             strings.TrimSpace(activeModel),
+		Mode:              c.Mode,
 		ApprovalPolicy:    c.ApprovalPolicy,
 		MaxSteps:          c.MaxSteps,
 		MaxOutputBytes:    c.MaxOutputBytes,
@@ -474,6 +478,9 @@ func ShadowedFields(nextCfg *Config, snap SessionSnapshot) []string {
 	}
 	if snap.ApprovalPolicy != "" && nextCfg.ApprovalPolicy != snap.ApprovalPolicy {
 		diffs = append(diffs, fmt.Sprintf("approval_policy=%s", nextCfg.ApprovalPolicy))
+	}
+	if snap.Mode != "" && nextCfg.Mode != snap.Mode {
+		diffs = append(diffs, fmt.Sprintf("mode=%s", nextCfg.Mode))
 	}
 	if nextCfg.Compatibility != snap.Compatibility {
 		diffs = append(diffs, "compatibility")
@@ -533,6 +540,7 @@ type partialConfig struct {
 	DefaultProvider   *string                           `json:"default_provider"`
 	DefaultModel      *string                           `json:"default_model"`
 	LocalEndpoint     *string                           `json:"local_endpoint"`
+	Mode              *string                           `json:"mode"`
 	ApprovalPolicy    *string                           `json:"approval_policy"`
 	MaxSteps          *int                              `json:"max_steps"`
 	MaxOutputBytes    *int                              `json:"max_output_bytes"`
@@ -568,6 +576,13 @@ func mergeConfigFile(cfg *Config, path string) error {
 	}
 	if p.DefaultModel != nil {
 		cfg.DefaultModel = strings.TrimSpace(*p.DefaultModel)
+	}
+	if p.Mode != nil && strings.TrimSpace(*p.Mode) != "" {
+		mode, err := types.ParseAgentMode(*p.Mode)
+		if err != nil {
+			return fmt.Errorf("config %s: %w", path, err)
+		}
+		cfg.Mode = mode
 	}
 	if p.ApprovalPolicy != nil && strings.TrimSpace(*p.ApprovalPolicy) != "" {
 		pol, err := parseApprovalPolicy(*p.ApprovalPolicy)
@@ -695,6 +710,13 @@ func applyEnv(cfg *Config) error {
 	if v := strings.TrimSpace(os.Getenv("CODER_MODEL")); v != "" {
 		cfg.DefaultModel = v
 	}
+	if v := strings.TrimSpace(os.Getenv("CODER_MODE")); v != "" {
+		mode, err := types.ParseAgentMode(v)
+		if err != nil {
+			return fmt.Errorf("CODER_MODE: %w", err)
+		}
+		cfg.Mode = mode
+	}
 	if v := strings.TrimSpace(os.Getenv("CODER_APPROVAL_POLICY")); v != "" {
 		pol, err := parseApprovalPolicy(v)
 		if err != nil {
@@ -789,6 +811,13 @@ func applyOverrides(cfg *Config, o Overrides) error {
 		prof.BaseURL = validated
 		cfg.Providers[key] = prof
 	}
+	if v := strings.TrimSpace(string(o.Mode)); v != "" {
+		mode, err := types.ParseAgentMode(v)
+		if err != nil {
+			return fmt.Errorf("override mode: %w", err)
+		}
+		cfg.Mode = mode
+	}
 	if v := strings.TrimSpace(string(o.ApprovalPolicy)); v != "" {
 		pol, err := parseApprovalPolicy(v)
 		if err != nil {
@@ -799,6 +828,9 @@ func applyOverrides(cfg *Config, o Overrides) error {
 		cfg.ApprovalPolicy = types.ApprovalStrictAsk
 	} else if o.FullAuto {
 		cfg.ApprovalPolicy = types.ApprovalFullAuto
+	} else if m := strings.TrimSpace(string(o.Mode)); m != "" {
+		// Derive a default approval policy from the CLI mode when no explicit policy was supplied.
+		cfg.ApprovalPolicy = types.NormalizeAgentMode(m).ApprovalPolicy()
 	}
 
 	if o.CopilotCompat != nil {

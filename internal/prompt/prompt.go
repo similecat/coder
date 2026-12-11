@@ -17,10 +17,34 @@ type Options struct {
 	Arch               string
 	Shell              string
 	CompilerHint       string // Optional detected C++/Python toolchain note (e.g. "MSVC cl.exe (env preloaded), Python 3.11")
+	Mode               types.AgentMode
 	GlobalInstructions []types.InstructionDoc
 	ScopedInstructions []types.InstructionDoc
 	Skills             []types.SkillInfo
 	ExtraSystemPrompt  string
+}
+
+// ModeInstructions returns the deterministic per-mode behavioral directive appended to
+// every prompt after the static core block, keeping prefix KV-cache hit rates intact.
+func ModeInstructions(mode types.AgentMode) string {
+	switch types.NormalizeAgentMode(string(mode)) {
+	case types.ModePlan:
+		return `
+## Session Mode: Plan
+Operate in READ-ONLY planning mode for this session:
+- Analyze the codebase and produce concrete, step-by-step implementation plans with exact file paths, signatures, and edge cases.
+- Never modify files, create files, or execute state-changing shell commands — only read, search, and inspect tools are available.
+- When the user asks for a change, respond with a plan they can approve (e.g. by switching to interactive or auto mode) instead of attempting edits.`
+	case types.ModeAsk:
+		return `
+## Session Mode: Ask
+Operate in READ-ONLY Q&A mode for this session:
+- Answer questions about the codebase, architecture, and behavior using read, search, and inspection tools only.
+- Never modify files or execute state-changing shell commands; cite exact files and line ranges when explaining behavior.
+- Suggest switching to interactive or auto mode only when the user clearly wants changes applied.`
+	default:
+		return ""
+	}
 }
 
 // CoreSystemInstructions defines coder's static prefix prompt.
@@ -73,6 +97,7 @@ func Build(opts Options) string {
 	b.Grow(len(CoreSystemInstructions) + 2048)
 
 	b.WriteString(CoreSystemInstructions)
+	b.WriteString(ModeInstructions(opts.Mode))
 	b.WriteString("\n\n## Environment\n")
 
 	osName := opts.OS
